@@ -1,0 +1,249 @@
+"""单车规划测试工具，只订阅观测数据，不启动驱动或控制器。"""
+import argparse
+from collections import deque
+from datetime import datetime
+import math
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+import yaml
+
+from .vehicle import ROOT, describe, select
+
+LIDAR = '/cx/lslidar_point_cloud'
+ODOM = '/Odometry'
+CLOUD = '/cloud_registered'
+RESERVE = 2 * 1024**3
+
+
+def topics(robot):
+    prefix = '/' + robot + '/'
+    return {
+        LIDAR: 'PointCloud2', '/imu': 'Imu', '/fastlio/points': 'PointCloud2',
+        ODOM: 'Odometry', CLOUD: 'PointCloud2',
+        prefix + 'state_estimation': 'Odometry', prefix + 'registered_scan': 'PointCloud2',
+        prefix + 'state_estimation_at_scan': 'Odometry', prefix + 'sensor_scan': 'PointCloud2',
+        prefix + 'terrain_map': 'PointCloud2', prefix + 'terrain_map_ext': 'PointCloud2',
+        prefix + 'preview/way_point': 'PointStamped', prefix + 'preview/global_path': 'Path',
+        prefix + 'preview/local_path': 'Path', prefix + 'preview/path_map': 'Path',
+        prefix + 'preview/path': 'Path',
+    }
+
+
+class Sample:
+    def __init__(self):
+        self.count = 0
+        self.first = self.last = 0
+        self.stamps = deque(maxlen=30000)
+        self.frame = self.child = ''
+        self.size = None
+        self.backwards = False
+
+    def receive(self, msg):
+        self.last = time.monotonic()
+        if not self.count:
+            self.first = self.last
+        self.count += 1
+        stamp = msg.header.stamp
+        ns = stamp.sec * 10**9 + stamp.nanosec
+        if self.stamps and ns < self.stamps[-1]:
+            self.backwards = True
+        self.stamps.append(ns)
+        self.frame = msg.header.frame_id
+        self.child = getattr(msg, 'child_frame_id', '')
+        if hasattr(msg, 'poses'):
+            self.size = len(msg.poses)
+        elif hasattr(msg, 'width'):
+            self.size = msg.width * msg.height
+
+    def summary(self, now):
+        if not self.count:
+            return '未收到消息'
+        span = self.last - self.first
+        rate = f'{(self.count - 1) / span:.1f} Hz' if span else '仅 1 帧'
+        size = '' if self.size is None else f'，末帧 {self.size} 点'
+        return f'{rate}，距末帧 {now - self.last:.2f}s{size}，{self.frame}'
+
+
+def check(robot, seconds):
+    import rclpy
+    from rclpy.qos import qos_profile_sensor_data
+    from rclpy.time import Time
+    from tf2_ros import Buffer, TransformListener
+    from geometry_msgs.msg import PointStamped
+    from nav_msgs.msg import Odometry, Path
+    from sensor_msgs.msg import Imu, PointCloud2
+
+    types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2)}
+    rclpy.init(args=[])
+    node = rclpy.create_node('real_car_check')
+    try:
+        buffer = Buffer()
+        listener = TransformListener(buffer, node)
+        samples = {}
+        for name, kind in topics(robot).items():
+            samples[name] = Sample()
+            node.create_subscription(types[kind], name, samples[name].receive, qos_profile_sensor_data)
+        print(f'正在同时采样 {seconds:g} 秒，请保持定位和规划运行。')
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        return report(robot, samples, node, lambda a, b: buffer.can_transform(a, b, Time()))
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def report(robot, samples, node, connected):
+    errors, warnings = [], []
+    now = time.monotonic()
+    world = robot + '/map'
+    for name, sample in samples.items():
+        pubs = node.get_publishers_info_by_topic(name)
+        names = ', '.join(p.node_name for p in pubs) or '无发布节点'
+        print(f'{name} [{names}] {sample.summary(now)}')
+        planning = '/preview/' in name
+        if len(pubs) != 1:
+            errors.append(f'{name} 发布端数量为 {len(pubs)}，应为 1')
+        elif not sample.count or now - sample.last > 2.5:
+            (warnings if planning else errors).append(f'{name} 无近期数据')
+        if not sample.count:
+            continue
+        expected = None
+        if name in (ODOM, CLOUD):
+            expected = 'camera_init'
+        elif name.startswith('/' + robot + '/'):
+            expected = world
+            if name.endswith('/sensor_scan'):
+                expected = robot + '/sensor_at_scan'
+            elif name.endswith('/path'):
+                expected = robot + '/vehicle'
+        if expected and sample.frame != expected:
+            errors.append(f'{name} 坐标系应为 {expected}')
+        if name == ODOM and sample.child != 'body':
+            errors.append('/Odometry 子坐标系应为 body')
+        if sample.backwards or sample.stamps[-1] <= 0:
+            warnings.append(f'{name} 时间戳回退或无效')
+        if planning and sample.size is not None and sample.size < 2:
+            warnings.append(f'{name} 末帧未形成多点路径')
+        if not planning and sample.size == 0:
+            warnings.append(f'{name} 末帧为空')
+    odom, cloud = (set(samples[t].stamps) - {0} for t in (ODOM, CLOUD))
+    matched = len(odom & cloud)
+    print(f'FAST-LIO2 同时间戳配对 {matched} 组，里程计 {len(odom)}，点云 {len(cloud)}')
+    if not matched:
+        errors.append('没有可配对的 FAST-LIO2 数据，请检查扫描结束时间戳')
+    elif matched < 0.9 * max(len(odom), len(cloud)):
+        warnings.append('FAST-LIO2 时间戳配对不足 90%，请检查丢帧和负载')
+    if samples[LIDAR].count and samples['/imu'].count:
+        delta = abs(samples[LIDAR].stamps[-1] - samples['/imu'].stamps[-1]) / 1e6
+        print(f'雷达与 IMU 末帧时间差 {delta:.1f} ms（含采样周期和传输延迟）')
+        if delta > 200:
+            warnings.append('雷达与 IMU 末帧相差超过 200 ms，请检查时钟和断流')
+    for parent, child in [('camera_init', 'body'), ('camera_init', world),
+                          (world, robot + '/sensor'), (world, robot + '/sensor_at_scan'),
+                          (robot + '/sensor', robot + '/vehicle')]:
+        ok = connected(parent, child)
+        print(f'TF {parent} → {child}  {"连通" if ok else "缺失"}')
+        if not ok:
+            errors.append(f'TF 不通 {parent} → {child}')
+    for topic, _ in node.get_topic_names_and_types():
+        if topic.endswith('/cmd_vel') and node.count_publishers(topic):
+            warnings.append(f'发现速度发布端 {topic}，请核对其他控制程序')
+    for item in warnings:
+        print('提示：' + item)
+    for item in errors:
+        print('异常：' + item)
+    print(f'诊断完成，{len(errors)} 项异常，{len(warnings)} 项提示。')
+    return int(bool(errors))
+
+
+def record(cfg, robot, args):
+    folder = args.output.expanduser().resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    car = cfg['vehicle']['name']
+    dest = folder / (car + datetime.now().strftime('_%Y%m%d_%H%M%S_%f'))
+    selected = [*topics(robot), '/tf', '/tf_static']
+    free = shutil.disk_usage(folder).free
+    print(f'录包目录 {dest}，剩余 {free / 1024**3:.1f} GiB')
+    if free <= RESERVE:
+        raise SystemExit('可用空间不足，请保留 2 GiB 以上空间或用 --output 指定其他磁盘')
+    print('等待话题，按 Ctrl+C 停止并保存。')
+    cmd = ['ros2', 'bag', 'record', '-s', 'sqlite3', '-o', str(dest), *selected]
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    proc = subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL)
+    start = time.monotonic()
+    low_space = False
+    try:
+        while proc.poll() is None and not stopping:
+            if args.duration and time.monotonic() - start >= args.duration:
+                break
+            if shutil.disk_usage(folder).free <= RESERVE:
+                print('可用空间已降至 2 GiB 或以下，提前停止录制。')
+                low_space = True
+                break
+            time.sleep(0.25)
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        code = proc.wait()
+    metadata = dest / 'metadata.yaml'
+    if not metadata.is_file():
+        raise SystemExit(f'录包未正常保存，ros2 bag 退出码 {code}，请检查上方日志')
+    info = yaml.safe_load(metadata.read_text())['rosbag2_bagfile_information']
+    counts = {item['topic_metadata']['name']: item['message_count']
+              for item in info['topics_with_message_count']}
+    print(f'已保存 {info["message_count"]} 条消息至 {dest}')
+    missing = [t for t in selected if not counts.get(t)]
+    if missing:
+        print('未录到：' + '、'.join(missing))
+    if not info['message_count']:
+        raise SystemExit('空包，请核对车辆和 ROS 域，确认已启动 ./start.sh --plan')
+    return int(low_space or code not in (0, -signal.SIGINT) or ODOM in missing or CLOUD in missing)
+
+
+def seconds(value):
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError('时间必须为正数')
+    return number
+
+
+def main():
+    mode = sys.argv[1]
+    parser = argparse.ArgumentParser(prog='./' + mode + '.sh', description=__doc__)
+    parser.add_argument('--vehicle', help='临时指定车号，如 2 或 car_2，默认沿用本机选择')
+    if mode == 'check':
+        parser.add_argument('--duration', type=seconds, default=10, help='采样秒数，默认 10')
+    else:
+        parser.add_argument('--duration', type=seconds, help='定时停止秒数，默认等 Ctrl+C')
+        parser.add_argument('--output', type=Path, default=ROOT / 'bags', help='录包父目录，默认仓库下 bags')
+    args = parser.parse_args(sys.argv[2:])
+    cfg = select(args.vehicle)
+    describe(cfg)
+    os.environ['ROS_DOMAIN_ID'] = str(cfg['vehicle']['ros_domain_id'])
+    robot = f"robot_{cfg['vehicle']['robot_id']}"
+    if mode == 'check':
+        return check(robot, args.duration)
+    return record(cfg, robot, args)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ImportError) as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -178,6 +178,49 @@ ros2 topic hz /robot_1/preview/path_map
 
 若前两个话题有数据但没有 registered_scan，请检查扫描时间戳是否完全一致、坐标系是否为 camera_init 和 body。若只有地形没有路径，请检查航点、障碍阈值与可通行空间。详见 [Multi_TARE 接口与限制](Multi_TARE/README.md) 和 [预览参数](config/preview.yaml)。
 
+## 实车规划诊断与录包
+
+两个脚本自动加载 ROS 2 Humble，读取与 `start.sh` 相同的本机车号、ROS 域及 `robot_N` 前缀。首次未选车时使用 car_1。临时切车时，三个命令都加上同一个 `--vehicle 2`，不会改写本机记录。诊断与录包不会启动驱动、底盘或跟踪器。旧环境如缺少 ros2 bag 或 TF Python 模块，先运行 `./install_deps.sh` 补齐依赖，无需为这两个脚本重新编译。
+
+在仓库根目录打开两个终端。第一个终端保持定位和规划运行，第二个终端先诊断，再开始录包。
+
+```bash
+# 终端 1，SSH 无桌面时去掉 --rviz
+./start.sh --plan --rviz
+
+# 终端 2，等待初始化完成
+./check.sh
+./record.sh
+```
+
+### 看懂诊断结果
+
+`./check.sh` 默认同时采样 10 秒，可用 `./check.sh --duration 20` 延长。它列出 16 个话题的发布节点、实收频率、距末帧时间、坐标系和点数，检查 FAST-LIO2 同时间戳配对与 5 组 TF 连通性。与 `./start.sh --plan --check` 的离线文件检查不同，诊断需要运行中的节点。
+
+- **异常**（退出码 1）包括发布端缺失或重复、传感器或定位等非规划话题超过 2.5 秒未更新、预期坐标系不符、没有可配对的定位与点云、TF 不通。请从最早异常的上游话题开始排查。
+- **提示**（单独出现时退出码 0）包括暂无多点路径、已有规划发布端但暂未更新、时间戳回退、配对率低于 90%、雷达与 IMU 末帧相差超过 200 ms，或发现 cmd_vel 发布端。末帧差包含传输延迟，不可直接当作标定补偿。发现速度发布端请先查明来源。诊断不能替代人工检查或急停。
+
+### 保存和回放
+
+```bash
+./record.sh --duration 60                      # 从启动录制进程开始计时
+./record.sh --output /mnt/ssd/real_car_bags     # 指定已有挂载盘上的父目录
+```
+
+默认持续录制，按 **Ctrl+C** 后等到显示“已保存”再停止定位或关机。默认目录为 `bags/car_车号_日期_时间_微秒/`，已加入 Git 忽略。录包只订阅原始 C16、IMU、转接点云、FAST-LIO2 里程计与配准点云、当前车的位姿、扫描、地形、航点、全局和局部路径以及 /tf 和 /tf_static，共 18 个话题。点云占用较大，建议先短录。可用空间降至 2 GiB 时脚本请求停止，缓存写盘还需空间。结束时列出未录到的话题，空包或缺少 /Odometry、/cloud_registered 时返回非零。
+
+查看数据包或离线重算规划时，把下面的路径改成脚本打印的实际目录。先停掉实时驱动和原规划进程。在终端 1 运行 `./start.sh --plan-only --rviz`，等待节点就绪后，在终端 2 只回放两个 FAST-LIO2 输入，以免重复发布已有规划和 TF。
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=$(/usr/bin/python3 scripts/vehicle.py --domain)
+bag="bags/替换为实际录包目录名"
+ros2 bag info "$bag"
+ros2 bag play "$bag" --topics /Odometry /cloud_registered
+```
+
+临时选车时也要给 `scripts/vehicle.py` 加同一 `--vehicle` 参数。仅回放这两个输入时，不会产生原始雷达、IMU 等数据，完整实车诊断会报告这些缺项。
+
 ## 使用说明
 
 - 实车启动、录包、检查和性能测试脚本按自身位置定位仓库。Livox 示例的离线文件可通过 `LIVOX_LVX_FILE` 指定，默认在启动文件旁查找 `livox_test.lvx`。

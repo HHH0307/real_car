@@ -54,6 +54,7 @@ packages=(
   ros-humble-rviz2 ros-humble-launch-ros ros-humble-ros2launch
   ros-humble-rclcpp-components ros-humble-visualization-msgs
   ros-humble-message-filters ros-humble-rosidl-typesupport-cpp libgoogle-glog-dev
+  ros-humble-ros2bag ros-humble-rosbag2-storage-default-plugins ros-humble-tf2-ros-py
 )
 if [[ $mode == check ]]; then
   echo '仅模拟安装。新系统尚未配置软件源时，请运行 ./install_deps.sh。'

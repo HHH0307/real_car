@@ -1,16 +1,15 @@
 # 轮趣高配阿克曼架空调试
 
-适用于本次 wheeltec_ws 的 ROS 2 Humble 原版驱动。未更改 C++ 或 STM32 固件。停用旧底盘进程，确认串口空闲、车体可靠架空和独立硬件断电可用。安装只复制程序和追加一个 Bash 别名，不会启动车辆。
+适用于本次 wheeltec_ws 的 ROS 2 Humble 原版驱动。未更改 C++ 或 STM32 固件。停用旧底盘进程，确认串口空闲、车体可靠架空和独立硬件断电可用。在仓库根目录编译后，每个需要使用 chassis 命令的终端先执行下列命令。
 
-    tar -xzf wheeltec-safe.tar.gz
-    bash wheeltec-safe/install.sh
+    source wheeltec_ws/install/setup.bash
+    export PATH="$PWD/wheeltec_ws/wheeltec-safe:$PATH"
 
-新开终端运行 chassis，保持前台运行。第二个终端执行 chassis stop 请求零速并锁定。chassis arm 只允许无速度发布者且 /odom 正常时解锁，15 秒内要有第一条输入。每次故障后都需停止速度源，再手动解锁。不要并行启动旧底盘驱动。所有终端使用相同的 ROS_DOMAIN_ID 和 ROS_LOCALHOST_ONLY。
+运行 chassis，保持前台运行。第二个终端执行 chassis stop 请求零速并锁定。chassis arm 只允许无速度发布者且 /odom 正常时解锁，15 秒内要有第一条输入。每次故障后都需停止速度源，再手动解锁。不要并行启动旧底盘驱动。所有终端使用相同的 ROS_DOMAIN_ID 和 ROS_LOCALHOST_ONLY。
 
 ## 无运动验证
 先执行 chassis stop，确认 success=True。然后在无发布者时执行 chassis arm，再立即执行下列只发零速的命令。停止发送后约 0.3 秒，主终端应提示指令超时并锁定。若直接提示 15 秒等待超时，请检查命令是否及时送达。可用 ros2 node info /wheeltec_guard 找到本次随机输出话题。观察输出不会发送控制指令。不要向该话题发布，它会绕开保护。
 
-    source ~/projects/wheeltec_ws/install/setup.bash
     chassis arm
     ros2 topic pub --rate 20 --times 20 /chassis_test/cmd_vel geometry_msgs/msg/Twist '{}'
 
@@ -27,4 +26,4 @@
 
 只保护命令源停发等上位机故障。监控进程被杀、驱动阻塞、系统崩溃、串口断线或断电时可能无法停车。原驱动读取串口后才处理 ROS 回调。不要用拔线来验证上位机保护。必须核实或实现 STM32 独立超时停车、失联锁定与人工复位，验证硬件急停，之后再评估落地。服务响应表示软件请求已处理，不证明车轮静止。Ctrl+C 正常退出先请求约 1 秒零速，原驱动退出时可能报告 ROS context 无效。
 
-bench.py 是开发用虚拟串口测试，限隔离的开发机，禁止在实车 ROS 网络运行。卸载时先停车并退出，在 ~/.bashrc 移除安装程序追加的 alias chassis 行，保留原有工作空间。
+bench.py 是开发用虚拟串口测试，限隔离的开发机，禁止在实车 ROS 网络运行。

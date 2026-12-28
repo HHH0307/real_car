@@ -44,9 +44,25 @@ sudo apt install build-essential cmake pkg-config python3-colcon-common-extensio
 
 Multi_TARE 另需 ARM64、Gazebo 和 RViz 等依赖，参见[构建记录](Multi_TARE/Multi_TARE_build_log.md)。若存在 `~/gazebo_ros_ws/install/local_setup.bash`，脚本会在编译 Multi_TARE 时加载它。
 
+## 一键启动实车定位
+
+在仓库根目录执行，也可以从任意目录通过脚本的完整路径调用。若移动了已经编译过的仓库，请在新位置重新构建，旧的 CMake 缓存和 ROS 安装文件可能仍指向原路径。
+
+```bash
+./start.sh --check     # 离线检查启动文件，串口缺失会告警，不启动节点
+./start.sh             # 无界面启动 C16、N100 和 FAST-LIO2，适合 SSH
+./start.sh --rviz      # 需要图形桌面，额外显示 C16 雷达点云
+```
+
+日常更新可直接运行 `git pull --ff-only && ./build.sh && ./start.sh`。请先停止旧驱动，确认雷达网卡配置正确，当前用户能读写 `/dev/fdilink_ahrs`。脚本保留当前 ROS_DOMAIN_ID，分别加载各工作空间。25 cm 定位入口最多等待 20 秒，收到 `/cx/lslidar_point_cloud` 和 `/imu` 后再启动时间转换和建图。未收到数据时请检查网卡、供电、串口和 ROS 域。
+
+按 **Ctrl+C** 停止本次启动的模块。任一受管启动进程提前退出时，脚本会停止其余模块。此检查不监测运行中断流。默认不启动底盘、规划器或仿真。
+
+仅限架空调试时，可在确认硬件急停可用后执行 `./start.sh --chassis`。需能读写 `/dev/wheeltec_controller`，并已安装 `psmisc`。底盘沿用[保护程序](wheeltec_ws/wheeltec-safe/README.md)，保持锁定，不自动解锁。可在另一个终端执行 `./wheeltec_ws/wheeltec-safe/chassis stop` 请求零速并锁定。软件停止不能替代硬件急停。
+
 ## 使用说明
 
-- 构建脚本按自身位置定位仓库。部分旧启动脚本仍依赖 `$HOME/projects` 或板卡绝对路径，运行前请检查路径、网卡、串口和设备权限。
+- 实车启动、录包、检查和性能测试脚本按自身位置定位仓库。Livox 示例的离线文件可通过 `LIVOX_LVX_FILE` 指定，默认在启动文件旁查找 `livox_test.lvx`。
 - 雷达驱动及 ikd-Tree 源码已直接收录，无需拉取子模块。IMU 和底盘分别包含同名的 `serial`，请勿在仓库根目录统一执行 colcon。使用时在不同终端分别加载对应工作空间，例如 `source IMU_ws/install/setup.bash`。
 - 当前定位基准为 [25 cm 配置](fast_lio2_ws/config/c16_n100_25cm.yaml)，对应 [fastlio-25cm](fast_lio2_ws/fastlio-25cm)。外参及时间补偿针对本车。15 cm、20 cm 和静态配置用于对照。
 - 未收录 ROS 录包、运行日志、构建目录、性能测试输出、旧 x86 库和部分上游演示媒体。回放测试需另备数据。Multi_TARE 保留了 CMake 所引用的 ARM64 OR-Tools 头文件和动态库，x86 主机需换用匹配架构的依赖。

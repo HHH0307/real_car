@@ -1,13 +1,13 @@
 #!/bin/bash
 set -eo pipefail
-cd "$HOME/projects/fast_lio2_ws"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 source /opt/ros/humble/setup.bash
 source install/setup.bash
 exec 9>.fastlio.lock
 flock -n 9 || { echo '已有 FAST-LIO 进程持锁'; exit 1; }
 if pgrep -x fastlio_mapping >/dev/null; then echo '已有 FAST-LIO 正在运行';exit 1;fi
 if [[ ${1:-bag} == live ]]; then
-  for f in "$HOME/projects/lslidar_ws/start_lslidar.sh" "$HOME/projects/IMU_ws/start_imu.sh"; do test -r "$f" || exit 2; done
+  for f in "$PWD/../lslidar_ws/start_lslidar.sh" "$PWD/../IMU_ws/start_imu.sh"; do test -r "$f" || exit 2; done
   if pgrep -f "lib/(lslidar_driver|fdilink_ahrs)/|c16_time_adapter[.]py" >/dev/null; then echo "请退出已有的雷达、IMU 或转接程序再运行"; exit 2; fi
 fi
 export ROS_DOMAIN_ID=157 ROS_LOCALHOST_ONLY=1

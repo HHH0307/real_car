@@ -2,8 +2,8 @@
 # Jetson: run lidar and imu separately. No chassis, control, or SLAM nodes.
 set -eo pipefail
 source /opt/ros/humble/setup.bash
-cd "$HOME/projects/fast_lio2_ws"
-out="$HOME/projects/calib_bags/c16_$(date +%Y%m%d_%H%M%S)"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+out="${PWD%/*}/calib_bags/c16_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$(dirname "$out")"
 df -h "$(dirname "$out")"
 [[ -f c16_time_adapter.py ]] || exit 1

@@ -61,7 +61,7 @@ def main():
     print('相关源码行（用于判断时间参考点）')
     for ws in ['lslidar_ws','IMU_ws']:
         count=0
-        for p in sorted((Path.home()/'projects'/ws/'src').rglob('*')):
+        for p in sorted((Path(__file__).resolve().parent/ws/'src').rglob('*')):
             if p.suffix not in ('.cc','.cpp','.hpp','.h') or not p.is_file(): continue
             if not any(k in p.name.lower() for k in ('driver','decoder','ahrs','pointcloud','cx','lidar')):continue
             for i,line in enumerate(p.read_text(errors='replace').splitlines(),1):

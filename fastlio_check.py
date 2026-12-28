@@ -13,7 +13,7 @@ print('板卡',read('/proc/device-tree/model'),platform.machine())
 print('系统',read('/etc/os-release'),read('/etc/nv_tegra_release'))
 print('ROS',os.getenv('ROS_DISTRO'), 'domain', os.getenv('ROS_DOMAIN_ID','0'))
 print('内存',read('/proc/meminfo'),'主目录可用空间',round(shutil.disk_usage(Path.home()).free/2**30,1),'GiB')
-root=Path.home()/'projects'
+root=Path(__file__).resolve().parent
 if root.is_dir():
     print('工作空间',sorted(p.name for p in root.iterdir() if p.is_dir()))
 try:

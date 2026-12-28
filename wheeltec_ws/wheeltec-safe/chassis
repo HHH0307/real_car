@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
-ws="$HOME/projects/wheeltec_ws"
+script_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+ws="${script_dir%/*}"
+source /opt/ros/humble/setup.bash
 source "$ws/install/setup.bash"
 case "${1:-start}" in
     arm|stop)

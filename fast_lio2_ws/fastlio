@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -eo pipefail
-ws="$HOME/projects/fast_lio2_ws"
+ws="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 case "${1:-start}" in
   start|check) ;;
   *) echo '用法：fastlio [check]' >&2; exit 2 ;;

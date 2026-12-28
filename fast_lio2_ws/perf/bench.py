@@ -63,8 +63,8 @@ try:
     if mode=='bag':
         start('play',['ros2','bag','play','perf/c16_perf','--rate','1.0','--delay','2','--disable-keyboard-controls','--topics','/imu','/cx/lslidar_point_cloud'])
     else:
-        start('lidar',['bash',str(Path.home()/'projects/lslidar_ws/start_lslidar.sh')])
-        start('imu_driver',['bash',str(Path.home()/'projects/IMU_ws/start_imu.sh')])
+        start('lidar',['bash',str(Path(__file__).resolve().parents[2]/'lslidar_ws/start_lslidar.sh')])
+        start('imu_driver',['bash',str(Path(__file__).resolve().parents[2]/'IMU_ws/start_imu.sh')])
     starttime=clock()
     while clock()-starttime<(215 if mode=='bag' else 70):
         spin(1)

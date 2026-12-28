@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-ws="$HOME/projects/fast_lio2_ws"
+ws="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+if [[ ${ws##*/} == perf ]]; then ws="${ws%/*}"; fi
 case "${1:-start}" in
   start|check) ;;
   *) echo '用法：fastlio-15cm [check]' >&2; exit 2 ;;

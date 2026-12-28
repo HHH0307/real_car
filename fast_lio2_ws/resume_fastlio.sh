@@ -7,7 +7,8 @@ fail(){ echo "$*" >&2; exit 1; }
 [[ -r /opt/ros/humble/setup.bash ]] || fail '找不到 ROS 2 Humble'
 [[ -z "${CONDA_PREFIX:-}" && -z "${VIRTUAL_ENV:-}" ]] || fail '请先退出 Conda 或 Python 虚拟环境'
 source /opt/ros/humble/setup.bash
-root="$HOME/projects"
+script_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+root="${script_dir%/*}"
 ws="$root/fast_lio2_ws"
 deps="$root/fastlio_deps"
 driver="$deps/livox_ws"

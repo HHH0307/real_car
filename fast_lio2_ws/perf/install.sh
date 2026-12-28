@@ -1,6 +1,6 @@
 #!/bin/bash
 set -eo pipefail
-cd "$HOME/projects/fast_lio2_ws"
+cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 test "$(hostname)" = nvidia-desktop
 test "$(id -un)" = nvidia
 test -x install/fast_lio/lib/fast_lio/fastlio_mapping

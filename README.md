@@ -11,13 +11,35 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [wheeltec_ws](wheeltec_ws) | 底盘驱动、消息和[架空调试说明](wheeltec_ws/wheeltec-safe/README.md) |
 | [Multi_TARE](Multi_TARE) | 板卡上的探索规划与仿真环境代码 |
 
-## 在 Jetson 上编译
+## Jetson 首次部署
 
-在已安装 ROS 2 Humble 和项目依赖的板卡上，用普通用户打开新终端，避免加载其他工作空间。首次克隆后直接运行 `./build.sh`。后续更新可执行以下命令。
+目标系统为 Ubuntu 22.04 ARM64。使用能执行 `sudo` 的普通用户，确保板卡已联网，退出 Conda 或 Python 虚拟环境。已拉取代码的板卡直接进入仓库运行最后一行即可。
 
 ```bash
+git clone git@github.com:HHH0307/real_car.git ~/real_car
 cd ~/real_car
-git pull --ff-only && ./build.sh
+./install_deps.sh --deploy
+```
+
+克隆命令需要 Git 和可访问该仓库的 GitHub SSH 密钥。部署脚本按顺序安装依赖、执行 `./build.sh`、执行 `./start.sh`。前一步出错就停止。默认无界面运行，启动 C16、N100 和 FAST-LIO2，不启动底盘。按 **Ctrl+C** 退出。
+
+首次启动前，确认雷达网卡能接收 [C16 配置](lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml) 中的设备数据（默认雷达 IP 为 `192.168.1.200`），且当前用户可读写 `/dev/fdilink_ahrs`。脚本不会修改网卡、udev 规则、串口权限或用户组。若尚未连接硬件，建议先运行 `./install_deps.sh --build`，接线后运行 `./start.sh --check` 和 `./start.sh`。
+
+| 命令 | 用途 |
+| --- | --- |
+| `./install_deps.sh` | 只安装实车依赖，可重复执行 |
+| `./install_deps.sh --check` | 用本地 APT 索引模拟安装，不联网、不修改系统 |
+| `./install_deps.sh --build` | 安装并编译，不启动节点 |
+| `./install_deps.sh --deploy --rviz` | 安装、编译、启动并显示雷达点云，需要图形桌面 |
+
+[安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。只有系统安装步骤使用 `sudo`。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。若更新索引失败，请检查网络和报错的软件源后重试。
+
+## 日常更新与编译
+
+已有依赖时无需重复安装。在仓库根目录执行以下命令即可更新、编译和启动。
+
+```bash
+git pull --ff-only && ./build.sh && ./start.sh
 ```
 
 默认依次构建 C16、N100、轮趣底盘、Livox SDK2、Livox ROS 2 驱动和 FAST-LIO2。各工作空间独立生成 `install/`，再次执行会增量编译。SDK2 安装到仓库内的 `fastlio_deps/Livox-SDK2/install/`。脚本不会安装系统软件、修改 shell 配置或启动车辆节点。
@@ -32,17 +54,7 @@ git pull --ff-only && ./build.sh
 JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 ```
 
-新板卡先准备 Ubuntu 22.04 和 ROS 2 Humble Desktop。实车部分常用的额外依赖可用以下命令安装。
-
-```bash
-sudo apt update
-sudo apt install build-essential cmake pkg-config python3-colcon-common-extensions \
-  libpcap-dev libapr1-dev libeigen3-dev python3-dev ros-humble-angles \
-  ros-humble-ament-cmake-auto ros-humble-pcl-ros ros-humble-pcl-conversions \
-  ros-humble-turtlesim ros-humble-tf2-geometry-msgs
-```
-
-Multi_TARE 另需 ARM64、Gazebo 和 RViz 等依赖，参见[构建记录](Multi_TARE/Multi_TARE_build_log.md)。若存在 `~/gazebo_ros_ws/install/local_setup.bash`，脚本会在编译 Multi_TARE 时加载它。
+首次部署脚本仅安装实车依赖。Multi_TARE 另需 ARM64、Gazebo 和 RViz 等依赖，参见[构建记录](Multi_TARE/Multi_TARE_build_log.md)。若存在 `~/gazebo_ros_ws/install/local_setup.bash`，脚本会在编译 Multi_TARE 时加载它。
 
 ## 一键启动实车定位
 
@@ -54,7 +66,7 @@ Multi_TARE 另需 ARM64、Gazebo 和 RViz 等依赖，参见[构建记录](Multi
 ./start.sh --rviz      # 需要图形桌面，额外显示 C16 雷达点云
 ```
 
-日常更新可直接运行 `git pull --ff-only && ./build.sh && ./start.sh`。请先停止旧驱动，确认雷达网卡配置正确，当前用户能读写 `/dev/fdilink_ahrs`。脚本保留当前 ROS_DOMAIN_ID，分别加载各工作空间。25 cm 定位入口最多等待 20 秒，收到 `/cx/lslidar_point_cloud` 和 `/imu` 后再启动时间转换和建图。未收到数据时请检查网卡、供电、串口和 ROS 域。
+请先停止旧驱动，确认雷达网卡配置正确，当前用户能读写 `/dev/fdilink_ahrs`。脚本保留当前 ROS_DOMAIN_ID，分别加载各工作空间。25 cm 定位入口最多等待 20 秒，收到 `/cx/lslidar_point_cloud` 和 `/imu` 后再启动时间转换和建图。未收到数据时请检查网卡、供电、串口和 ROS 域。
 
 按 **Ctrl+C** 停止本次启动的模块。任一受管启动进程提前退出时，脚本会停止其余模块。此检查不监测运行中断流。默认不启动底盘、规划器或仿真。
 

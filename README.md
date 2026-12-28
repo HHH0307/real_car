@@ -44,7 +44,11 @@ cd ~/real_car
 | `./install_deps.sh --build` | 安装并编译，不启动节点 |
 | `./install_deps.sh --deploy --rviz` | 安装、配置硬件、编译、启动并显示雷达点云，需要图形桌面 |
 
-[安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。系统安装和硬件配置按需使用 `sudo`，编译与启动使用普通用户。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。若更新索引失败，请检查网络和报错的软件源后重试。
+[安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。系统安装和硬件配置按需使用 `sudo`，编译与启动使用普通用户。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。
+
+**Docker 等第三方源暂时连不上时**，APT 重试后会显示警告，跳过本次失败的索引下载或沿用已有索引。脚本继续用可用索引安装实车依赖，不修改或禁用第三方源。即使看到单个源报错，也可以等待脚本输出“实车依赖已就绪”。执行 `./install_deps.sh --build` 时，随后会自动编译。
+
+该处理适用于所有源的临时网络故障。若 APT 返回致命错误（如软件源签名校验失败、无法获取锁），或必需依赖无法解析、下载或安装，脚本仍会停止。请按报错检查 Ubuntu、ROS 2 等相关源和网络，解决后重新运行原命令。
 
 ## 选择、记忆和切换车辆
 

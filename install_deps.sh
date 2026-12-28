@@ -66,7 +66,9 @@ fi
 command -v sudo >/dev/null || fail '需要能使用 sudo 的普通用户'
 export LC_ALL=C.UTF-8
 update_index() {
-  sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+  # 临时网络故障由 APT 告警并沿用可用索引，签名、锁等错误仍会终止脚本。
+  echo '软件源临时连接失败时将继续使用可用索引，安装依赖失败则停止。'
+  sudo apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=persistent update
 }
 install_packages() {
   sudo apt-get -o Acquire::Retries=3 --no-remove install -y "$@"

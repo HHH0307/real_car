@@ -1,0 +1,20 @@
+# 现车默认配置
+vehicle:
+  name: car_1
+  robot_id: 1
+  ros_domain_id: 0
+
+lidar:
+  interface: auto
+  device_ip: 192.168.1.200
+  host_ip: 192.168.1.102
+  msop_port: 2368
+  difop_port: 2369
+
+imu:
+  serial: "0003"
+chassis:
+  serial: "0002"
+
+fastlio:
+  config: c16_n100_25cm.yaml

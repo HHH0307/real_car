@@ -14,6 +14,7 @@ import subprocess
 def generate_launch_description():
     driver_dir = os.path.join(get_package_share_directory('lslidar_driver'), 'params', 'lslidar_cx.yaml')
 
+    driver_dir = os.environ.get('REAL_CAR_LIDAR_PARAMS', driver_dir)
     p = subprocess.Popen("echo $ROS_DISTRO", stdout=subprocess.PIPE, shell=True)
     driver_node = ""
 

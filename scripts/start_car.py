@@ -8,6 +8,11 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
+
+import yaml
+
+from .vehicle import describe, select
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,14 +29,14 @@ def plan(args):
 
 
 def check(args, commands):
+    launch = 'lslidar_cx_rviz_launch.py' if args.rviz else 'lslidar_cx_launch.py'
+    lidar_launch = ROOT / 'lslidar_ws/install/lslidar_driver/share/lslidar_driver/launch' / launch
     files = [
         '/opt/ros/humble/setup.bash',
         'fast_lio2_ws/c16_time_adapter.py',
-        'fast_lio2_ws/config/c16_n100_25cm.yaml',
         'fastlio_deps/livox_ws/install/setup.bash',
         'IMU_ws/install/fdilink_ahrs/share/fdilink_ahrs/launch/ahrs_driver.launch.py',
-        'lslidar_ws/install/lslidar_driver/share/lslidar_driver/launch/'
-        + ('lslidar_cx_rviz_launch.py' if args.rviz else 'lslidar_cx_launch.py'),
+        lidar_launch,
     ]
     programs = [
         'lslidar_ws/install/lslidar_driver/lib/lslidar_driver/lslidar_driver_node',
@@ -54,6 +59,8 @@ def check(args, commands):
     for file in files:
         if not os.access(ROOT / file, os.R_OK):
             errors.append(f'缺少或不可读 {file}')
+    if not errors and 'REAL_CAR_LIDAR_PARAMS' not in lidar_launch.read_text():
+        errors.append('已安装的雷达启动文件不支持车辆配置，请运行 ./build.sh lidar')
     for program in programs:
         if not os.access(ROOT / program, os.X_OK):
             errors.append(f'缺少或不可执行 {program}')
@@ -125,13 +132,26 @@ def supervise(commands):
         stop(children)
 
 
+def write_lidar_params(cfg, output):
+    source = ROOT / 'lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml'
+    data = yaml.safe_load(source.read_text())
+    params = data['/cx/lslidar_driver_node']['ros__parameters']
+    for key in ('device_ip', 'msop_port', 'difop_port'):
+        params[key] = cfg['lidar'][key]
+    output.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
 def main():
-    parser = argparse.ArgumentParser(prog='./start.sh', description='启动 C16、N100 和 FAST-LIO2（25 cm）')
+    parser = argparse.ArgumentParser(prog='./start.sh', description='启动 C16、N100 和 FAST-LIO2')
     parser.add_argument('--check', action='store_true', help='只检查文件和设备权限，不启动节点')
     parser.add_argument('--rviz', action='store_true', help='打开雷达 RViz 窗口')
     parser.add_argument('--chassis', action='store_true', help='附加架空调试底盘保护程序，保持锁定')
+    parser.add_argument('--vehicle', help='临时指定车辆，例如 2 或 car_2，不修改本机记录')
     args = parser.parse_args()
-    print(f'仓库 {ROOT}，ROS_DOMAIN_ID={os.getenv("ROS_DOMAIN_ID", "0")}')
+    cfg = select(args.vehicle)
+    describe(cfg)
+    os.environ['ROS_DOMAIN_ID'] = str(cfg['vehicle']['ros_domain_id'])
+    os.environ['REAL_CAR_FASTLIO_CONFIG'] = cfg['fastlio']['config']
     commands = plan(args)
     check(args, commands)
     if args.check:
@@ -142,7 +162,11 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit('本仓库的一键启动脚本已在运行。')
-        return supervise(commands)
+        with tempfile.TemporaryDirectory(prefix='real-car-') as tmp:
+            params = Path(tmp) / 'c16.yaml'
+            write_lidar_params(cfg, params)
+            os.environ['REAL_CAR_LIDAR_PARAMS'] = str(params)
+            return supervise(commands)
 
 
 if __name__ == '__main__':

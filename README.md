@@ -11,6 +11,18 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [wheeltec_ws](wheeltec_ws) | 底盘驱动、消息和[架空调试说明](wheeltec_ws/wheeltec-safe/README.md) |
 | [Multi_TARE](Multi_TARE) | 板卡上的探索规划与仿真环境代码 |
 
+## 每辆车的配置
+
+每台 Jetson 使用同一仓库。首次部署时指定车号，以后执行 `./start.sh` 即可。下表中的 Jetson 地址也是雷达的 UDP 目的 IP。请用厂商上位机设置雷达本体的 IP、目的 IP 和端口，脚本只配置板卡和 ROS 驱动。
+
+| 配置文件 | 雷达 IP | Jetson 雷达网口 IP | ROS_DOMAIN_ID |
+| --- | --- | --- | --- |
+| [car_1](config/vehicles/car_1.yaml)（现车） | 192.168.1.200 | 192.168.1.102 | 0 |
+| [car_2](config/vehicles/car_2.yaml) | 192.168.1.201 | 192.168.1.103 | 2 |
+| [car_3](config/vehicles/car_3.yaml) | 192.168.1.202 | 192.168.1.104 | 3 |
+
+三辆车均使用 /24 掩码，MSOP 和 DIFOP 端口分别为 2368、2369。后两辆车的 IMU、底盘序列号和 FAST-LIO2 配置暂沿用现车，部署前请核实每车的 USB 序列号、外参和时间补偿。不同 ROS 域用于单车隔离，未配置跨域协同。车号不会自动给话题加命名空间。
+
 ## Jetson 首次部署
 
 目标系统为 Ubuntu 22.04 ARM64。使用能执行 `sudo` 的普通用户，确保板卡已联网，退出 Conda 或 Python 虚拟环境。已拉取代码的板卡直接进入仓库运行最后一行即可。
@@ -18,12 +30,12 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 ```bash
 git clone git@github.com:HHH0307/real_car.git ~/real_car
 cd ~/real_car
-./install_deps.sh --deploy
+./install_deps.sh --deploy --vehicle car_1
 ```
 
 克隆命令需要 Git 和可访问该仓库的 GitHub SSH 密钥。部署脚本依次安装依赖、运行 `./setup_hardware.py` 配置硬件、执行 `./build.sh` 编译，最后运行 `./start.sh`。前一步出错就停止。默认无界面运行，启动 C16、N100 和 FAST-LIO2，不启动底盘。按 **Ctrl+C** 退出。
 
-首次部署前请停止旧驱动，接好 C16 专用网线和 N100，板卡通过其他网口或 Wi-Fi 联网。底盘可以不接。未接硬件时用 `./install_deps.sh --build`，接线后再执行 `./install_deps.sh --deploy`。只有 `--deploy` 自动执行硬件配置。
+首次部署前请停止旧驱动，接好 C16 专用网线和 N100，板卡通过其他网口或 Wi-Fi 联网。底盘可以不接。未接硬件时用 `./install_deps.sh --build`，接线后再执行带车号的部署命令。只有 `--deploy` 自动执行硬件配置。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -33,6 +45,25 @@ cd ~/real_car
 | `./install_deps.sh --deploy --rviz` | 安装、配置硬件、编译、启动并显示雷达点云，需要图形桌面 |
 
 [安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。系统安装和硬件配置按需使用 `sudo`，编译与启动使用普通用户。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。若更新索引失败，请检查网络和报错的软件源后重试。
+
+## 选择、记忆和切换车辆
+
+```bash
+# 在第二辆车的 Jetson 上执行，--vehicle 2 和 --vehicle car_2 等价
+./install_deps.sh --deploy --vehicle car_2
+
+# 此后在同一用户下使用
+./start.sh --check                 # 显示车号、ROS 域、IP、端口和定位配置
+./start.sh                         # 直接启动已记住的车
+./start.sh --vehicle car_3 --check # 临时检查另一辆车，不改本机记录
+```
+
+硬件配置和编译成功后、启动节点前，部署脚本将车号写入 `~/.config/real_car/vehicle`（设置了 `XDG_CONFIG_HOME` 时使用该目录）。文件在仓库外，按板卡上的 Linux 用户保存。安装、硬件配置或编译失败不会覆盖原记录。首次未选车时默认 `car_1`。已记住的配置缺失或无效时会报错。每次启动重新读取 YAML，`git pull` 后仍沿用原车号。
+
+- 永久切换用 `./install_deps.sh --deploy --vehicle car_3`。旧网口地址与新配置不符时脚本会停止，请核对并调整专用连接后再部署。
+- 临时切换用 `./start.sh --vehicle car_2`，只更改本次运行参数，不修改网卡或 udev。单独执行 `./setup_hardware.py --vehicle car_2 --check` 可预览硬件配置。
+- 新增车辆时复制 `config/vehicles/car_1.yaml` 为 `car_4.yaml`，同步修改 `vehicle.name` 和 `robot_id`，配置 ROS 域、雷达地址、端口、网口及两路串口。序列号必须加引号。将每车标定文件放入 `fast_lio2_ws/config/`，在 `fastlio.config` 中填写文件名。
+- 旧版本升级后先执行一次 `./build.sh` 更新雷达启动文件。仅修改 YAML 无需重编译。更改网口或串口参数后需重新配置硬件。独立运行厂商雷达启动脚本仍使用原厂配置，车辆参数由 `./start.sh` 注入。
 
 ## 单独配置硬件
 
@@ -46,13 +77,13 @@ cd ~/real_car
 
 ### C16 专用网口
 
-脚本从 [C16 配置](lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml) 读取雷达 IP，当前为 `192.168.1.200`。优先复用同一 /24 网段已有的独立有线网口地址。新网口默认给 **Jetson** 分配 `192.168.1.102/24`，请确认与雷达的 UDP 目的 IP 一致。脚本不改雷达内部设置。若收不到数据，请检查目的 IP 和 UDP 端口 2368、2369。
+硬件配置和启动共用所选车辆的 `lidar` 参数。`interface: auto` 自动选择独立有线网口，也可填实际接口名。已配置的地址必须与 `host_ip` 一致。启动时将所选 IP 和端口合并到 [C16 基础参数](lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml) 的临时副本，不改源码。若收不到数据，请检查上位机中的 UDP 目的地址和端口。
 
 新网口要求 NetworkManager 正在运行并管理该接口。脚本创建 `real-car-c16-网口名` 持久连接，启用 IPv4 地址冲突检测，不设置网关或默认路由。已有同网段地址会原样保留，临时地址仍需自行持久化。默认路由、当前 SSH 连接、无线网卡和无链路端口均不参与选择。多网口无法区分时用 `ip -br addr` 查看接口名，再显式指定。若其他网卡与雷达网段重叠，请先解决冲突。
 
 ```bash
 # 示例，按板卡实际网口和雷达目的 IP 修改，环境变量也适用于单独配置
-LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./install_deps.sh --deploy
+LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./setup_hardware.py --vehicle car_1 --check
 ```
 
 ### IMU 与底盘串口
@@ -64,7 +95,7 @@ LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./install_deps.sh --deploy
 | N100 IMU | `0003` | `/dev/fdilink_ahrs` |
 | 轮趣底盘 | `0002` | `/dev/wheeltec_controller` |
 
-若预览显示其他序列号，核实设备后传入实际值。自定义值请在每次重新配置或部署时传入。无序列号或序列号重复的转接器无法可靠区分，请勿按 `ttyUSB0`、`ttyUSB1` 的枚举顺序绑定。旧规则别名冲突时请先核对 `/etc/udev/rules.d/`。未接底盘时也会写入对应规则，之后接入即可生效。部署时 IMU 不可用会在编译前停止。
+若预览显示其他序列号，核实设备后传入实际值。建议将实际值写入对应车辆 YAML。`IMU_SERIAL`、`CHASSIS_SERIAL`、`LIDAR_IFACE` 和 `LIDAR_HOST_IP` 环境变量只覆盖本次硬件配置，优先于 YAML，不会被保存。无序列号或序列号重复的转接器无法可靠区分，请勿按 `ttyUSB0`、`ttyUSB1` 的枚举顺序绑定。旧规则别名冲突时请先核对 `/etc/udev/rules.d/`。未接底盘时也会写入对应规则，之后接入即可生效。部署时 IMU 不可用会在编译前停止。
 
 ```bash
 IMU_SERIAL=0003 CHASSIS_SERIAL=0002 ./setup_hardware.py
@@ -105,11 +136,11 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 ./start.sh --rviz      # 需要图形桌面，额外显示 C16 雷达点云
 ```
 
-请先停止旧驱动，确认雷达网卡配置正确，当前用户能读写 `/dev/fdilink_ahrs`。脚本保留当前 ROS_DOMAIN_ID，分别加载各工作空间。25 cm 定位入口最多等待 20 秒，收到 `/cx/lslidar_point_cloud` 和 `/imu` 后再启动时间转换和建图。未收到数据时请检查网卡、供电、串口和 ROS 域。
+请先停止旧驱动，确认雷达网卡配置正确，当前用户能读写 `/dev/fdilink_ahrs`。脚本使用车辆 YAML 的 `ros_domain_id` 覆盖当前启动进程的 ROS_DOMAIN_ID，分别加载各工作空间。定位入口最多等待 20 秒，收到 `/cx/lslidar_point_cloud` 和 `/imu` 后再启动时间转换和建图。未收到数据时请检查网卡、供电、串口和 ROS 域。
 
 按 **Ctrl+C** 停止本次启动的模块。任一受管启动进程提前退出时，脚本会停止其余模块。此检查不监测运行中断流。默认不启动底盘、规划器或仿真。
 
-仅限架空调试时，可在确认硬件急停可用后执行 `./start.sh --chassis`。需能读写 `/dev/wheeltec_controller`，并已安装 `psmisc`。底盘沿用[保护程序](wheeltec_ws/wheeltec-safe/README.md)，保持锁定，不自动解锁。可在另一个终端执行 `./wheeltec_ws/wheeltec-safe/chassis stop` 请求零速并锁定。软件停止不能替代硬件急停。
+仅限架空调试时，可在确认硬件急停可用后执行 `./start.sh --chassis`。需能读写 `/dev/wheeltec_controller`，并已安装 `psmisc`。底盘沿用[保护程序](wheeltec_ws/wheeltec-safe/README.md)，保持锁定，不自动解锁。可在另一个终端执行 `./wheeltec_ws/wheeltec-safe/chassis stop` 请求零速并锁定。底盘独立命令优先使用当前终端的 `ROS_DOMAIN_ID`，未设置时读取本机车号对应的域。临时切车时请在第二个终端显式设置同一域。软件停止不能替代硬件急停。
 
 ## 使用说明
 

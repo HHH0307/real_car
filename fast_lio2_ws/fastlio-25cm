@@ -6,7 +6,8 @@ case "${1:-start}" in
   *) echo '用法：fastlio-25cm [check]' >&2; exit 2 ;;
 esac
 cd "$ws"
-for file in /opt/ros/humble/setup.bash install/setup.bash c16_time_adapter.py config/c16_n100_25cm.yaml; do
+export REAL_CAR_FASTLIO_CONFIG="${REAL_CAR_FASTLIO_CONFIG:-c16_n100_25cm.yaml}"
+for file in /opt/ros/humble/setup.bash install/setup.bash c16_time_adapter.py "config/$REAL_CAR_FASTLIO_CONFIG"; do
   [[ -r "$file" ]] || { echo "找不到 $file，请检查 $ws" >&2; exit 1; }
 done
 source /opt/ros/humble/setup.bash
@@ -25,8 +26,8 @@ from launch import LaunchDescription, LaunchService
 from launch.actions import ExecuteProcess, Shutdown
 
 ws = Path.cwd()
-cfg = ws / 'config/c16_n100_25cm.yaml'
-print(f'验证配置，固定外参，体素 25 cm，IMU 时间提前 6 ms。配置文件 {cfg}', flush=True)
+cfg = ws / 'config' / os.environ['REAL_CAR_FASTLIO_CONFIG']
+print(f'FAST-LIO2 配置文件 {cfg}', flush=True)
 rclpy.init()
 node = rclpy.create_node('fastlio_input_probe')
 try:

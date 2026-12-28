@@ -12,8 +12,8 @@ import subprocess
 import sys
 import uuid
 
-ROOT = Path(__file__).resolve().parent
-CONFIG = ROOT / 'lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml'
+from scripts.vehicle import describe, select
+
 RULES = Path('/etc/udev/rules.d/70-real-car.rules')
 MARKER = '# Managed by real_car/setup_hardware.py'
 USB_IDS = [('10c4', 'ea60'), ('1a86', '55d4'), ('1a86', '7523')]
@@ -160,11 +160,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='只预览配置，不写入系统')
     parser.add_argument('--require-imu', action='store_true', help='部署时要求 IMU 已连接')
+    parser.add_argument('--vehicle', help='车辆编号，例如 2 或 car_2')
     args = parser.parse_args()
+    cfg = select(args.vehicle)
+    describe(cfg)
+    lidar = cfg['lidar']
     if not args.check and os.geteuid() == 0:
         raise ValueError('请用普通用户运行，脚本按需使用 sudo')
-    serials = {'fdilink_ahrs': os.getenv('IMU_SERIAL', '0003'),
-               'wheeltec_controller': os.getenv('CHASSIS_SERIAL', '0002')}
+    serials = {'fdilink_ahrs': os.getenv('IMU_SERIAL', cfg['imu']['serial']),
+               'wheeltec_controller': os.getenv('CHASSIS_SERIAL', cfg['chassis']['serial'])}
     devices = list(usb_devices())
     for tty, pair, serial in devices:
         print(f'{tty} {":".join(pair)} 序列号 {serial or "无"}')
@@ -177,12 +181,10 @@ def main():
         path = Path('/dev') / alias
         if path.exists() and path.resolve().name != found.get(alias):
             raise ValueError(f'{path} 已指向其他设备，请检查旧规则和序列号')
-    match = re.search(r'^\s*device_ip:\s*([0-9.]+)\s*(?:#.*)?$', CONFIG.read_text(), re.M)
-    if not match:
-        raise ValueError(f'未找到雷达 device_ip，请检查 {CONFIG}')
-    sensor = IPv4Address(match[1])
-    iface, addr, create = network_plan(sensor, *network_state(), os.getenv('LIDAR_IFACE'),
-                                        os.getenv('LIDAR_HOST_IP'))
+    sensor = IPv4Address(lidar['device_ip'])
+    iface = os.getenv('LIDAR_IFACE', lidar['interface'])
+    host = os.getenv('LIDAR_HOST_IP', lidar['host_ip'])
+    iface, addr, create = network_plan(sensor, *network_state(), None if iface == 'auto' else iface, host)
     print(f'C16 {sensor} ← {iface} {addr}（{"新增 NetworkManager 连接" if create else "复用已有地址"}）')
     print(f'{RULES}，用户 UID {os.getuid()}，组 dialout，权限 0660')
     if create:

@@ -5,28 +5,38 @@ root=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 fail() { echo "$*" >&2; exit 1; }
 usage() {
   cat <<'HELP'
-用法：./install_deps.sh [--check | --build | --deploy [--rviz]]
+用法：./install_deps.sh [--check | --build | --deploy [--vehicle car_2] [--rviz]]
   无参数    安装实车依赖，不编译、不启动
   --check   利用本机 APT 索引模拟安装，不联网、不修改系统
   --build   安装并编译，适合未接硬件的板卡
   --deploy  安装、配置硬件、编译并启动 C16、N100 和 FAST-LIO2
+  --vehicle 部署时指定车辆，如 2 或 car_2。默认沿用本机选择，首次默认为 car_1
   --rviz    配合 --deploy 打开雷达可视化窗口
 HELP
 }
 
 mode=install
 start_args=()
-for arg in "$@"; do
+vehicle_args=()
+while (( $# )); do
+  arg=$1
+  shift
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --check|--build|--deploy)
       [[ $mode == install ]] || { usage; exit 2; }
       mode=${arg#--} ;;
+    --vehicle)
+      [[ $# -gt 0 && ${#vehicle_args[@]} == 0 && $1 =~ ^(car_?)?[1-9][0-9]*$ ]] || { usage; exit 2; }
+      vehicle_args=(--vehicle "$1")
+      number=${1#car}
+      [[ -f "$root/config/vehicles/car_${number#_}.yaml" ]] || fail "找不到车辆配置 $1"
+      shift ;;
     --rviz) start_args=(--rviz) ;;
     *) usage; exit 2 ;;
   esac
 done
-[[ $mode == deploy || ${#start_args[@]} == 0 ]] || { usage; exit 2; }
+[[ $mode == deploy || ( ${#start_args[@]} == 0 && ${#vehicle_args[@]} == 0 ) ]] || { usage; exit 2; }
 
 source /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 22.04 ]] || fail '仅支持 Ubuntu 22.04（Jammy）和 ROS 2 Humble'
@@ -35,7 +45,7 @@ arch=$(dpkg --print-architecture)
 echo "系统 $PRETTY_NAME，架构 $arch，仓库 $root"
 
 packages=(
-  build-essential cmake pkg-config git python3-dev python3-numpy
+  build-essential cmake pkg-config git python3-dev python3-numpy python3-yaml
   python3-colcon-common-extensions libpcap-dev libapr1-dev libeigen3-dev
   libboost-dev libpcl-dev util-linux psmisc iproute2 udev
   ros-humble-ros-base ros-humble-ament-cmake-auto ros-humble-rosidl-default-generators
@@ -101,11 +111,12 @@ install_packages "${packages[@]}"
 )
 echo '实车依赖已就绪'
 if [[ $mode == deploy ]]; then
-  "$root/setup_hardware.py" --require-imu
+  "$root/setup_hardware.py" --require-imu "${vehicle_args[@]}"
 fi
 if [[ $mode == build || $mode == deploy ]]; then
   "$root/build.sh"
 fi
 if [[ $mode == deploy ]]; then
+  /usr/bin/python3 "$root/scripts/vehicle.py" --remember "${vehicle_args[@]}"
   exec "$root/start.sh" "${start_args[@]}"
 fi

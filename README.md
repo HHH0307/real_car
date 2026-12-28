@@ -21,18 +21,57 @@ cd ~/real_car
 ./install_deps.sh --deploy
 ```
 
-克隆命令需要 Git 和可访问该仓库的 GitHub SSH 密钥。部署脚本按顺序安装依赖、执行 `./build.sh`、执行 `./start.sh`。前一步出错就停止。默认无界面运行，启动 C16、N100 和 FAST-LIO2，不启动底盘。按 **Ctrl+C** 退出。
+克隆命令需要 Git 和可访问该仓库的 GitHub SSH 密钥。部署脚本依次安装依赖、运行 `./setup_hardware.py` 配置硬件、执行 `./build.sh` 编译，最后运行 `./start.sh`。前一步出错就停止。默认无界面运行，启动 C16、N100 和 FAST-LIO2，不启动底盘。按 **Ctrl+C** 退出。
 
-首次启动前，确认雷达网卡能接收 [C16 配置](lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml) 中的设备数据（默认雷达 IP 为 `192.168.1.200`），且当前用户可读写 `/dev/fdilink_ahrs`。脚本不会修改网卡、udev 规则、串口权限或用户组。若尚未连接硬件，建议先运行 `./install_deps.sh --build`，接线后运行 `./start.sh --check` 和 `./start.sh`。
+首次部署前请停止旧驱动，接好 C16 专用网线和 N100，板卡通过其他网口或 Wi-Fi 联网。底盘可以不接。未接硬件时用 `./install_deps.sh --build`，接线后再执行 `./install_deps.sh --deploy`。只有 `--deploy` 自动执行硬件配置。
 
 | 命令 | 用途 |
 | --- | --- |
 | `./install_deps.sh` | 只安装实车依赖，可重复执行 |
 | `./install_deps.sh --check` | 用本地 APT 索引模拟安装，不联网、不修改系统 |
 | `./install_deps.sh --build` | 安装并编译，不启动节点 |
-| `./install_deps.sh --deploy --rviz` | 安装、编译、启动并显示雷达点云，需要图形桌面 |
+| `./install_deps.sh --deploy --rviz` | 安装、配置硬件、编译、启动并显示雷达点云，需要图形桌面 |
 
-[安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。只有系统安装步骤使用 `sudo`。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。若更新索引失败，请检查网络和报错的软件源后重试。
+[安装脚本](install_deps.sh) 使用 APT 安装 ROS 2 Humble、colcon、编译工具、PCL、RViz 和实车驱动依赖。系统安装和硬件配置按需使用 `sudo`，编译与启动使用普通用户。脚本优先使用已有软件源，必要时启用 Ubuntu Universe，并从 [ROS 官方发布页](https://github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0) 下载并核验 Jammy 的 `ros2-apt-source` 包。新系统尚无软件源或索引时，`--check` 可能提示找不到包，请先运行安装命令。若更新索引失败，请检查网络和报错的软件源后重试。
+
+## 单独配置硬件
+
+[硬件配置脚本](setup_hardware.py) 可独立运行，不会启动驱动、解锁底盘或发送运动指令。
+
+```bash
+./setup_hardware.py --check   # 只读预览网口、IP、USB 序列号和规则，不修改系统
+./setup_hardware.py           # 写入配置，验证已连接串口的别名和读写权限
+./start.sh --check            # 编译后检查启动文件和 IMU 权限
+```
+
+### C16 专用网口
+
+脚本从 [C16 配置](lslidar_ws/src/Lslidar_ROS2_driver/lslidar_driver/params/lslidar_cx.yaml) 读取雷达 IP，当前为 `192.168.1.200`。优先复用同一 /24 网段已有的独立有线网口地址。新网口默认给 **Jetson** 分配 `192.168.1.102/24`，请确认与雷达的 UDP 目的 IP 一致。脚本不改雷达内部设置。若收不到数据，请检查目的 IP 和 UDP 端口 2368、2369。
+
+新网口要求 NetworkManager 正在运行并管理该接口。脚本创建 `real-car-c16-网口名` 持久连接，启用 IPv4 地址冲突检测，不设置网关或默认路由。已有同网段地址会原样保留，临时地址仍需自行持久化。默认路由、当前 SSH 连接、无线网卡和无链路端口均不参与选择。多网口无法区分时用 `ip -br addr` 查看接口名，再显式指定。若其他网卡与雷达网段重叠，请先解决冲突。
+
+```bash
+# 示例，按板卡实际网口和雷达目的 IP 修改，环境变量也适用于单独配置
+LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./install_deps.sh --deploy
+```
+
+### IMU 与底盘串口
+
+脚本写入 `/etc/udev/rules.d/70-real-car.rules`，只重新触发匹配的串口。匹配 USB 型号 `10c4:ea60`、`1a86:55d4` 或 `1a86:7523` 和设备序列号。串口所有者为运行脚本的用户，组为 `dialout`，权限为 `0660`，当前用户无需重新登录。不会修改其他用户组或运行原厂的宽权限脚本。
+
+| 设备 | 默认 USB 序列号 | 固定设备名 |
+| --- | --- | --- |
+| N100 IMU | `0003` | `/dev/fdilink_ahrs` |
+| 轮趣底盘 | `0002` | `/dev/wheeltec_controller` |
+
+若预览显示其他序列号，核实设备后传入实际值。自定义值请在每次重新配置或部署时传入。无序列号或序列号重复的转接器无法可靠区分，请勿按 `ttyUSB0`、`ttyUSB1` 的枚举顺序绑定。旧规则别名冲突时请先核对 `/etc/udev/rules.d/`。未接底盘时也会写入对应规则，之后接入即可生效。部署时 IMU 不可用会在编译前停止。
+
+```bash
+IMU_SERIAL=0003 CHASSIS_SERIAL=0002 ./setup_hardware.py
+ls -lL /dev/fdilink_ahrs /dev/wheeltec_controller
+```
+
+如需撤销，仅删除本脚本创建的 NetworkManager 连接和 `70-real-car.rules`，再运行 `sudo udevadm control --reload-rules` 并重新插拔串口。请先用 `nmcli connection show` 确认连接名，保留原有网络配置。
 
 ## 日常更新与编译
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu 22.04 / ROS 2 Humble 实车依赖。仅系统软件安装需要 sudo。
+# Ubuntu 22.04 / ROS 2 Humble 实车依赖。系统安装和硬件配置按需使用 sudo。
 set -eo pipefail
 root=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
 fail() { echo "$*" >&2; exit 1; }
@@ -9,7 +9,7 @@ usage() {
   无参数    安装实车依赖，不编译、不启动
   --check   利用本机 APT 索引模拟安装，不联网、不修改系统
   --build   安装并编译，适合未接硬件的板卡
-  --deploy  安装、编译并启动 C16、N100 和 FAST-LIO2
+  --deploy  安装、配置硬件、编译并启动 C16、N100 和 FAST-LIO2
   --rviz    配合 --deploy 打开雷达可视化窗口
 HELP
 }
@@ -37,7 +37,7 @@ echo "系统 $PRETTY_NAME，架构 $arch，仓库 $root"
 packages=(
   build-essential cmake pkg-config git python3-dev python3-numpy
   python3-colcon-common-extensions libpcap-dev libapr1-dev libeigen3-dev
-  libboost-dev libpcl-dev util-linux psmisc
+  libboost-dev libpcl-dev util-linux psmisc iproute2 udev
   ros-humble-ros-base ros-humble-ament-cmake-auto ros-humble-rosidl-default-generators
   ros-humble-angles ros-humble-pcl-ros ros-humble-pcl-conversions
   ros-humble-tf2-geometry-msgs ros-humble-tf2-ros ros-humble-turtlesim
@@ -100,6 +100,9 @@ install_packages "${packages[@]}"
   /usr/bin/python3 -c 'import rclpy, launch, launch_ros, numpy, sensor_msgs.msg'
 )
 echo '实车依赖已就绪'
+if [[ $mode == deploy ]]; then
+  "$root/setup_hardware.py" --require-imu
+fi
 if [[ $mode == build || $mode == deploy ]]; then
   "$root/build.sh"
 fi

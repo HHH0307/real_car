@@ -47,11 +47,12 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   DEPENDENCIES std_msgs geometry_msgs nav_msgs  # 依赖的其他消息包
 )
 
- include_directories(
+set(ORTOOLS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/or-tools" CACHE PATH "OR-Tools 9.8 C++ root")
+include_directories(
   ${PCL_INCLUDE_DIRS}
   ${CMAKE_CURRENT_BINARY_DIR}/rosidl_generator_cpp
   include
-  or-tools/include
+  "${ORTOOLS_ROOT}/include"
   ${EIGEN3_INCLUDE_DIR}
   /opt/ros/humble/include
 )
@@ -79,7 +80,7 @@ ament_target_dependencies(pointcloud_utils rclcpp std_msgs nav_msgs geometry_msg
 
 add_library(tsp_solver src/tsp_solver/tsp_solver.cpp ${CMAKE_CURRENT_SOURCE_DIR}/src/Allocation_strategy/Allocation_strategy.cpp)
 ament_target_dependencies(tsp_solver rclcpp std_msgs nav_msgs geometry_msgs sensor_msgs tf2_ros tf2_geometry_msgs tf2)
-target_link_libraries(tsp_solver ${PROJECT_NAME}__rosidl_typesupport_cpp ${catkin_LIBRARIES} ${CMAKE_CURRENT_SOURCE_DIR}/or-tools/lib/libortools.so)
+target_link_libraries(tsp_solver ${PROJECT_NAME}__rosidl_typesupport_cpp ${catkin_LIBRARIES} "${ORTOOLS_ROOT}/lib/libortools.so")
 
 add_library(viewpoint src/viewpoint/viewpoint.cpp)
 ament_target_dependencies(viewpoint rclcpp std_msgs nav_msgs geometry_msgs sensor_msgs tf2_ros tf2_geometry_msgs tf2)
@@ -160,6 +161,13 @@ target_link_libraries(multi_tare_planner_node ${PROJECT_NAME}__rosidl_typesuppor
 #############
 ## Install ##
 #############
+
+# PCL may enable BUILD_SHARED_LIBS. Install internal libraries alongside ROS interfaces.
+install(TARGETS lidar_model graph misc_utils pointcloud_utils tsp_solver viewpoint rolling_grid
+  local_coverage_planner pointcloud_manager rolling_occupancy_grid exploration_path
+  tare_visualizer multi_tare_visualizer sensor_coverage_planner_ground multi_sensor_coverage_planner_ground
+  LIBRARY DESTINATION lib
+  ARCHIVE DESTINATION lib)
 
 install(TARGETS
   navigationBoundary

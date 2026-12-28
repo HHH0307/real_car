@@ -1,6 +1,5 @@
 build/
 install/
-/Multi_TARE/autoExpEnv_ws/src/vehicle_simulator/log/
 /*_ws/log/
 /Multi_TARE/*/log/
 /fastlio_deps/livox_ws/log/
@@ -27,4 +26,3 @@ __pycache__/
 /fast_lio2_ws/perf/import-*/
 /fast_lio2_ws/perf/saved/
 /Multi_TARE/multi_Tare_planner/src/tare_planner/or-tools_old_x86/
-/Multi_TARE/start_shell/frames_*

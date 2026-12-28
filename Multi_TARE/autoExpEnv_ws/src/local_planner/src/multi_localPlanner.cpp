@@ -85,6 +85,7 @@ double autonomySpeed = 1.0;
 double joyToSpeedDelay = 2.0;
 double joyToCheckObstacleDelay = 5.0;
 double goalClearRange = 0.5;
+bool goalReceived = false;
 double goalX = 0;
 double goalY = 0;
 
@@ -263,6 +264,7 @@ void joystickHandler(const sensor_msgs::msg::Joy::ConstSharedPtr joy)
 
 void goalHandler(const geometry_msgs::msg::PointStamped::ConstSharedPtr goal)
 {
+  goalReceived = true;
   goalX = goal->point.x;
   goalY = goal->point.y;
 }
@@ -535,6 +537,7 @@ void TransToMap(nav_msgs::msg::Path& path_map,
       );
       tf2::Vector3 result = t_map_to_robot(temp_point);
       geometry_msgs::msg::PoseStamped temp;
+      temp.pose.orientation.w = 1.0;
       temp.pose.position.x = result.m_floats[0];
       temp.pose.position.y = result.m_floats[1];
       temp.pose.position.z = result.m_floats[2];
@@ -548,6 +551,7 @@ int main(int argc, char** argv)
   nh = rclcpp::Node::make_shared("localPlanner");
 
   nh->declare_parameter<std::string>("pathFolder", pathFolder);
+  const bool waitForGoal = nh->declare_parameter<bool>("waitForGoal", false);
   nh->declare_parameter<double>("vehicleLength", vehicleLength);
   nh->declare_parameter<double>("vehicleWidth", vehicleWidth);
   nh->declare_parameter<double>("sensorOffsetX", sensorOffsetX);
@@ -694,9 +698,11 @@ int main(int argc, char** argv)
   RCLCPP_INFO(nh->get_logger(), "Initialization complete.");
 
   rclcpp::Rate rate(100);
-  bool status = rclcpp::ok();
-  while (status) {
-    rclcpp::spin_some(nh);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(nh);
+  while (rclcpp::ok()) {
+    executor.spin_some();
+    if (waitForGoal && !goalReceived) { rate.sleep(); continue; }
 
     if (newLaserCloud || newTerrainCloud) {
       if (newLaserCloud) {
@@ -1017,6 +1023,11 @@ int main(int argc, char** argv)
         path.header.stamp = rclcpp::Time(static_cast<uint64_t>(odomTime * 1e9));
         path.header.frame_id = robot_name+"/vehicle";
         pubPath->publish(path);
+        // Clear the previous world path in RViz when no feasible group remains.
+        nav_msgs::msg::Path empty;
+        empty.header = path.header;
+        empty.header.frame_id = robot_name + "/map";
+        pubPath_map->publish(empty);
 
         #if PLOTPATHSET == 1
         freePaths->clear();
@@ -1035,9 +1046,9 @@ int main(int argc, char** argv)
       pubLaserCloud->publish(plannerCloud2);*/
     }
 
-    status = rclcpp::ok();
     rate.sleep();
   }
 
+  nh.reset();
   return 0;
 }

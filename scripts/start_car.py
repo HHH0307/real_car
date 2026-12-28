@@ -13,23 +13,31 @@ import tempfile
 import yaml
 
 from .vehicle import describe, select
+from . import preview
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def plan(args):
     lidar = ['lslidar_ws/start_lslidar.sh']
-    if not args.rviz:
+    if not args.rviz or args.plan:
         lidar.append('--headless')
     commands = [('C16', lidar), ('N100', ['IMU_ws/start_imu.sh'])]
     if args.chassis:
         commands.append(('底盘（锁定）', ['wheeltec_ws/wheeltec-safe/chassis']))
     commands.append(('FAST-LIO2', ['fast_lio2_ws/fastlio-25cm']))
+    if args.plan_only:
+        commands = []
+    if args.plan or args.plan_only:
+        cmd = ['scripts/start_preview.sh', args.robot]
+        if args.rviz:
+            cmd.append('--rviz')
+        commands.append(('规划预览', cmd))
     return commands
 
 
 def check(args, commands):
-    launch = 'lslidar_cx_rviz_launch.py' if args.rviz else 'lslidar_cx_launch.py'
+    launch = 'lslidar_cx_rviz_launch.py' if args.rviz and not args.plan else 'lslidar_cx_launch.py'
     lidar_launch = ROOT / 'lslidar_ws/install/lslidar_driver/share/lslidar_driver/launch' / launch
     files = [
         '/opt/ros/humble/setup.bash',
@@ -45,6 +53,17 @@ def check(args, commands):
     ]
     ports = ['/dev/fdilink_ahrs']
     tools = ['flock']
+    if args.plan_only:
+        files, programs, ports = ['/opt/ros/humble/setup.bash'], [], []
+    if args.plan or args.plan_only:
+        files.extend([preview.ENV_WS / 'install/local_setup.bash',
+                      preview.TARE_WS / 'install/local_setup.bash',
+                      'config/preview.yaml', 'scripts/preview.py'])
+        files.extend(preview.PATHS / filename for filename in
+                     ('startPaths.ply', 'paths.ply', 'pathList.ply', 'correspondences.txt'))
+        programs.extend(preview.executable(*pair) for pair in preview.NODES)
+        if args.rviz:
+            files.append('config/preview.rviz')
     if args.chassis:
         files.append('wheeltec_ws/wheeltec-safe/guard.py')
         programs.append('wheeltec_ws/install/turn_on_wheeltec_robot/lib/'
@@ -54,12 +73,13 @@ def check(args, commands):
     for name, cmd in commands:
         print(f"  {name}  {' '.join(cmd)}")
         programs.append(cmd[0])
-        files.append(cmd[0].split('/')[0] + '/install/setup.bash')
+        if not cmd[0].startswith('scripts/'):
+            files.append(cmd[0].split('/')[0] + '/install/setup.bash')
     errors = []
     for file in files:
         if not os.access(ROOT / file, os.R_OK):
             errors.append(f'缺少或不可读 {file}')
-    if not errors and 'REAL_CAR_LIDAR_PARAMS' not in lidar_launch.read_text():
+    if not args.plan_only and not errors and 'REAL_CAR_LIDAR_PARAMS' not in lidar_launch.read_text():
         errors.append('已安装的雷达启动文件不支持车辆配置，请运行 ./build.sh lidar')
     for program in programs:
         if not os.access(ROOT / program, os.X_OK):
@@ -119,7 +139,7 @@ def supervise(commands):
             print(f'启动 {name}')
             children.append(subprocess.Popen([ROOT / cmd[0], *cmd[1:]], cwd=ROOT,
                                              start_new_session=True))
-        print('等待点云和 IMU 数据，按 Ctrl+C 停止本次启动的所有模块。')
+        print('按 Ctrl+C 停止本次启动的所有模块。')
         while not stopping:
             for (name, _), proc in zip(commands, children):
                 code = proc.poll()
@@ -144,19 +164,29 @@ def write_lidar_params(cfg, output):
 def main():
     parser = argparse.ArgumentParser(prog='./start.sh', description='启动 C16、N100 和 FAST-LIO2')
     parser.add_argument('--check', action='store_true', help='只检查文件和设备权限，不启动节点')
-    parser.add_argument('--rviz', action='store_true', help='打开雷达 RViz 窗口')
-    parser.add_argument('--chassis', action='store_true', help='附加架空调试底盘保护程序，保持锁定')
+    parser.add_argument('--rviz', action='store_true', help='打开雷达或规划 RViz 窗口')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--plan', action='store_true', help='实车定位和规划预览，不启动底盘或路径跟踪')
+    mode.add_argument('--plan-only', action='store_true', help='只接收已有 FAST-LIO2 数据进行规划预览')
+    mode.add_argument('--chassis', action='store_true', help='附加架空调试底盘保护程序，保持锁定')
     parser.add_argument('--vehicle', help='临时指定车辆，例如 2 或 car_2，不修改本机记录')
     args = parser.parse_args()
     cfg = select(args.vehicle)
     describe(cfg)
     os.environ['ROS_DOMAIN_ID'] = str(cfg['vehicle']['ros_domain_id'])
     os.environ['REAL_CAR_FASTLIO_CONFIG'] = cfg['fastlio']['config']
+    args.robot = f"robot_{cfg['vehicle']['robot_id']}"
+    if args.plan or args.plan_only:
+        if not 1 <= cfg["vehicle"]["robot_id"] <= 9:
+            parser.error("当前规划器只支持 1 至 9 的车辆编号")
+        print(f'仅规划预览 /{args.robot}/preview，禁止接入底盘控制。')
     commands = plan(args)
     check(args, commands)
     if args.check:
         print('启动文件检查通过，未启动节点，未验证传感器数据。')
         return 0
+    if args.plan_only:
+        return supervise(commands)
     with (ROOT / '.start_car.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

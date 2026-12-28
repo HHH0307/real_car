@@ -1,42 +1,32 @@
-# 本地部署
-## 1 clone 本仓库代码
-```shell
-git clone https://github.com/HHH0307/Multi_TARE.git
+# Multi_TARE 实车规划预览
+
+从 [real_car 根目录](../README.md) 执行 `./build.sh tare` 编译感知和规划。使用 `./start.sh --plan --rviz` 同时启动定位和预览，定位已运行时用 `./start.sh --plan-only --rviz`。请勿同时运行旧导航或跟踪脚本。
+
+## 数据接口
+
+以下以 car_1 为例。切车时脚本用车辆 YAML 的 robot_id 替换 robot_1。每个 ROS 域只运行一辆车，规划器设置 robot_num=1。当前规划器按末位数字识别车辆，预览支持编号 1 到 9。
+
+| 节点 | 输入 | 输出 |
+| --- | --- | --- |
+| fastlio_bridge | /Odometry、/cloud_registered | /robot_1/state_estimation、/robot_1/registered_scan |
+| multi_sensorScanGeneration | 同步后的位姿和世界系点云 | /robot_1/state_estimation_at_scan、/robot_1/sensor_scan |
+| multi_terrainAnalysis、multi_terrainAnalysisExt | 位姿、点云和近场地形 | /robot_1/terrain_map、/robot_1/terrain_map_ext |
+| multi_tare_planner_node | 扫描时位姿、注册点云和地形 | /robot_1/preview/global_path、local_path、way_point（同一前缀） |
+| multi_localPlanner | 位姿、地形和预览航点 | /robot_1/preview/path_map（地图系）、/robot_1/preview/path（车体系） |
+
+桥接器按扫描结束时间精确配对。要求里程计为 camera_init → body，非空点云位于 camera_init。桥接器保留原始点坐标和时间戳，发布 camera_init → robot_1/map 的单位变换、map 到 sensor 的动态位姿，以及 sensor 到 vehicle 的单位变换。后者暂用 IMU 原点近似车辆参考点。缺帧、时间戳不一致或坐标系不符时不会输出该帧。回放需包含同一套 FAST-LIO2 输出，避免与实时定位同时发布。
+
+[启动清单](../scripts/preview.py) 只加载表中六个计算节点，RViz 可选。初始化时不发送预设前向航点，局部规划器等待 TARE 给出目标。旧 launch 中可能包含路径跟踪器，请使用仓库根目录入口。预览未接入转向、速度或底盘控制。
+
+[参数](../config/preview.yaml) 以室内单车为基线。现场先核对车长、车宽、雷达和 IMU 安装位置、地面高度及障碍阈值。当前局部路径没有验证阿克曼最小转弯半径。停更时 RViz 可能保留上一帧，请检查时间戳和频率。
+
+移除了 Gazebo 车辆和雷达仿真、仿真展示与示例、旧启动脚本和未选用的 paths/old、paths/new。当前路径表位于 autoExpEnv_ws/src/local_planner/paths。历史版本可在 Git 提交 `e572a69` 查看。
+
+## 无硬件回归测试
+
+编译完成并停止预览后，在仓库根目录执行以下命令。测试使用本机 ROS 域 179 和 robot_2，约需半分钟，检查启动时没有占位目标、合成点云与里程计配对、地形和多点路径输出，以及没有 cmd_vel 话题。不要同时在该域运行其他节点。
+
+```bash
+source /opt/ros/humble/setup.bash
+/usr/bin/python3 tests/preview_smoke.py
 ```
-## 2 进入 Multi_TARE 文件夹，选择分支，进行编译
-```shell
-cd Multi_TARE
-```
-```shell
-git checkout humble
-```
-### 2.1 编译 autoExpEnv_ws 模块
-```shell
-cd autoExpEnv_ws
-```
-```shell
-bash colcon_build_shell.sh
-```
-### 2.2 编译 multi_Tare_planner 模块
-```shell
-cd ..
-```
-```shell
-cd multi_Tare_planner
-```
-```shell
-bash colcon_build_tare.sh
-```
-## 3 运行仿真程序
-以 **indoor 室内环境 - 3车** 为例
-```shell
-cd ..
-```
-```shell
-cd start_shell
-```
-```shell
-bash start_multi_indoor_3.sh
-```
-![仿真截图 - 正在探索1](./img/indoor3_example_1.jpg)
-![仿真截图 - 正在探索2](./img/Multi_TATE_example.jpg)

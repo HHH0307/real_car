@@ -30,6 +30,7 @@ void SensorCoveragePlanner3D::ReadParameters() {
 
   // Bool
   this->declare_parameter<bool>("kAutoStart", false);
+  this->declare_parameter<bool>("publish_initial_waypoint", true);
   this->declare_parameter<bool>("kRushHome", false);
   this->declare_parameter<bool>("kUseTerrainHeight", true);
   this->declare_parameter<bool>("kCheckTerrainCollision", true);
@@ -385,6 +386,9 @@ SensorCoveragePlanner3D::SensorCoveragePlanner3D()
 
 bool SensorCoveragePlanner3D::initialize() {
   ReadParameters();
+  // FAST-LIO2 may already be publishing before the first timer callback.
+  start_time_ = this->now();
+  global_direction_switch_time_ = start_time_;
   InitializeData();
   last_goal.point.x = -1;
   last_goal.point.y = -1;
@@ -811,10 +815,12 @@ void SensorCoveragePlanner3D::SubgraphCallback(const tare_planner::msg::Subgraph
 // 新增回调：是否返回起点
 void SensorCoveragePlanner3D::is_returning_home_Callback(const tare_planner::msg::ReturnHome::ConstSharedPtr is_returning_home_msg)
 {
-  if (is_returning_home_list.size() >= static_cast<size_t>(is_returning_home_msg->robot_id))
-  {
-    is_returning_home_list[is_returning_home_msg->robot_id - 1] = is_returning_home_msg->is_returning_home; // 更新返回状态（索引从0开始，机器人ID从1开始）
-  }
+  const auto id = is_returning_home_msg->robot_id;
+  // In a single-car ROS domain car_2 and car_3 also occupy the only slot.
+  if (robot_num == 1 && id == robot_id_)
+    is_returning_home_list[0] = is_returning_home_msg->is_returning_home;
+  else if (robot_num > 1 && id > 0 && static_cast<size_t>(id) <= is_returning_home_list.size())
+    is_returning_home_list[id - 1] = is_returning_home_msg->is_returning_home;
 }
 
 // 新增回调：共享融合信息
@@ -2502,7 +2508,7 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
 
   if (!initialized_)  // 等待初始化完成（获取车辆当前状态）
   {
-    SendInitialWaypoint();  // 发送当前航点
+    if (this->get_parameter("publish_initial_waypoint").as_bool()) SendInitialWaypoint();
     start_time_ = this->get_clock()->now();
     global_direction_switch_time_ = this->get_clock()->now();  // 全局方向切换时间
     return;

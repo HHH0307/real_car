@@ -1,0 +1,81 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Fixed Frame: ROBOT_NAME/map
+    Background Color: 23; 31; 42
+    Frame Rate: 20
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: 1 m grid
+      Enabled: true
+      Cell Size: 1
+      Plane Cell Count: 50
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Registered scans
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/registered_scan
+        Reliability Policy: Best Effort
+      Color Transformer: AxisColor
+      Axis: Z
+      Style: Points
+      Size (Pixels): 2
+      Decay Time: 3
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Terrain
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/terrain_map
+      Color Transformer: Intensity
+      Channel Name: intensity
+      Size (m): 0.06
+    - Class: rviz_default_plugins/Odometry
+      Name: FAST-LIO2
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/state_estimation
+      Keep: 20
+    - Class: rviz_default_plugins/PointStamped
+      Name: TARE waypoint
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/way_point
+      Color: 255; 91; 76
+      Radius: 0.2
+    - Class: rviz_default_plugins/Path
+      Name: Global route
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/global_path
+      Color: 250; 190; 45
+      Line Style: Billboards
+      Line Width: 0.08
+    - Class: rviz_default_plugins/Path
+      Name: TARE local route
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/local_path
+      Color: 107; 174; 255
+      Line Style: Billboards
+      Line Width: 0.06
+    - Class: rviz_default_plugins/Path
+      Name: Local planner
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/path_map
+      Color: 65; 255; 160
+      Line Style: Billboards
+      Line Width: 0.1
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 22
+      Pitch: 1.2
+      Yaw: 0.7
+      Target Frame: ROBOT_NAME/sensor

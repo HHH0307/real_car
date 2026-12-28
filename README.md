@@ -9,7 +9,7 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [fastlio_deps](fastlio_deps) | Livox SDK2 和 ROS 2 消息依赖 |
 | [fast_lio2_ws](fast_lio2_ws) | 点云时间转换、FAST-LIO2、标定配置与测试脚本 |
 | [wheeltec_ws](wheeltec_ws) | 底盘驱动、消息和[架空调试说明](wheeltec_ws/wheeltec-safe/README.md) |
-| [Multi_TARE](Multi_TARE) | 板卡上的探索规划与仿真环境代码 |
+| [Multi_TARE](Multi_TARE) | FAST-LIO2 桥接、地形分析和探索规划 |
 
 ## 每辆车的配置
 
@@ -21,7 +21,7 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [car_2](config/vehicles/car_2.yaml) | 192.168.1.201 | 192.168.1.103 | 2 |
 | [car_3](config/vehicles/car_3.yaml) | 192.168.1.202 | 192.168.1.104 | 3 |
 
-三辆车均使用 /24 掩码，MSOP 和 DIFOP 端口分别为 2368、2369。后两辆车的 IMU、底盘序列号和 FAST-LIO2 配置暂沿用现车，部署前请核实每车的 USB 序列号、外参和时间补偿。不同 ROS 域用于单车隔离，未配置跨域协同。车号不会自动给话题加命名空间。
+三辆车均使用 /24 掩码，MSOP 和 DIFOP 端口分别为 2368、2369。后两辆车的 IMU、底盘序列号和 FAST-LIO2 配置暂沿用现车，部署前请核实每车的 USB 序列号、外参和时间补偿。不同 ROS 域用于单车隔离，未配置跨域协同。驱动和定位使用原话题，规划按车号使用 /robot_N 前缀。
 
 ## Jetson 首次部署
 
@@ -112,19 +112,22 @@ ls -lL /dev/fdilink_ahrs /dev/wheeltec_controller
 git pull --ff-only && ./build.sh && ./start.sh
 ```
 
-默认依次构建 C16、N100、轮趣底盘、Livox SDK2、Livox ROS 2 驱动和 FAST-LIO2。各工作空间独立生成 `install/`，再次执行会增量编译。SDK2 安装到仓库内的 `fastlio_deps/Livox-SDK2/install/`。脚本不会安装系统软件、修改 shell 配置或启动车辆节点。
+默认依次构建 C16、N100、轮趣底盘、Livox SDK2、Livox ROS 2 驱动、FAST-LIO2、感知与局部规划、TARE 探索规划。各工作空间独立生成 `install/`，再次执行会增量编译。SDK2 安装到仓库内的 `fastlio_deps/Livox-SDK2/install/`。脚本不会安装系统软件、修改 shell 配置或启动车辆节点。
 
 ```bash
 ./build.sh lidar       # 只编译 C16
 ./build.sh imu         # 只编译 N100
 ./build.sh wheeltec    # 只编译底盘
 ./build.sh fastlio     # 定位及其 Livox 依赖
-./build.sh tare        # 仅 Multi_TARE 仿真环境与规划器
-./build.sh all         # 实车与 Multi_TARE 全部编译
+./build.sh car         # 驱动与定位
+./build.sh perception  # 桥接、扫描、地形和局部规划
+./build.sh planner     # TARE 探索规划
+./build.sh tare        # perception 和 planner
+./build.sh all         # 默认目标，编译全部实车模块
 JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 ```
 
-首次部署脚本仅安装实车依赖。Multi_TARE 另需 ARM64、Gazebo 和 RViz 等依赖，参见[构建记录](Multi_TARE/Multi_TARE_build_log.md)。若存在 `~/gazebo_ros_ws/install/local_setup.bash`，脚本会在编译 Multi_TARE 时加载它。
+安装脚本已包含规划依赖，无需 Gazebo。Jetson 默认使用随仓库提供的 ARM64 OR-Tools。其他架构需要指定匹配的 OR-Tools 9.8 C++ 安装目录，例如 `ORTOOLS_ROOT=/opt/or-tools ./build.sh`。
 
 ## 一键启动实车定位
 
@@ -142,6 +145,35 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 仅限架空调试时，可在确认硬件急停可用后执行 `./start.sh --chassis`。需能读写 `/dev/wheeltec_controller`，并已安装 `psmisc`。底盘沿用[保护程序](wheeltec_ws/wheeltec-safe/README.md)，保持锁定，不自动解锁。可在另一个终端执行 `./wheeltec_ws/wheeltec-safe/chassis stop` 请求零速并锁定。底盘独立命令优先使用当前终端的 `ROS_DOMAIN_ID`，未设置时读取本机车号对应的域。临时切车时请在第二个终端显式设置同一域。软件停止不能替代硬件急停。
 
+## 手动遥控验证规划
+
+已有定位环境的 Jetson 首次升级时，先停止旧进程，在仓库根目录执行
+
+```bash
+git pull --ff-only
+./install_deps.sh --build
+./start.sh --plan --check
+./start.sh --plan --rviz
+```
+
+- `--plan` 同时启动 C16、N100、FAST-LIO2 和规划预览。SSH 无桌面时省略 `--rviz`。已运行 `./start.sh` 时，在另一终端执行 `./start.sh --plan-only --rviz`，只启动规划，不重复打开硬件。
+- 两种预览均与 `--chassis` 互斥，不启动底盘驱动或路径跟踪器，不发布速度指令。请停止其他控制程序，由人工遥控，先静止检查定位和地面，再低速直行、转弯观察障碍物附近的路径。Ctrl+C 只停止本次启动的进程。
+- RViz 固定坐标系为 `robot_1/map`，显示注册点云、地形、里程计、TARE 全局与局部路径、航点及局部规划器的路径。初始航点需要等待有效数据和规划结果。路径仅供观察，不代表实车能按该曲率行驶。
+- `--check` 只检查文件和权限。运行后在同一辆车的另一终端分别检查下列话题，按 Ctrl+C 切换。临时切车时给 vehicle.py 传入相同的 `--vehicle`，话题中的 robot_1 同步替换为对应编号。
+
+```bash
+source /opt/ros/humble/setup.bash
+export ROS_DOMAIN_ID=$(/usr/bin/python3 scripts/vehicle.py --domain)
+ros2 topic hz /Odometry
+ros2 topic hz /cloud_registered
+ros2 topic hz /robot_1/registered_scan
+ros2 topic hz /robot_1/terrain_map
+ros2 topic hz /robot_1/preview/way_point
+ros2 topic hz /robot_1/preview/path_map
+```
+
+若前两个话题有数据但没有 registered_scan，请检查扫描时间戳是否完全一致、坐标系是否为 camera_init 和 body。若只有地形没有路径，请检查航点、障碍阈值与可通行空间。详见 [Multi_TARE 接口与限制](Multi_TARE/README.md) 和 [预览参数](config/preview.yaml)。
+
 ## 使用说明
 
 - 实车启动、录包、检查和性能测试脚本按自身位置定位仓库。Livox 示例的离线文件可通过 `LIVOX_LVX_FILE` 指定，默认在启动文件旁查找 `livox_test.lvx`。
@@ -152,4 +184,4 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 ## 实车验证范围
 
-本快照来自板卡。电脑上的离线规划实验补丁未合并。25 cm 配置已进行人工遥控动态定位测试。探索状态、目标超时、阿克曼转向约束和闭环控制仍需验证，请勿直接将仿真速度输出接入实车。
+本快照来自板卡。电脑上的离线规划实验补丁未合并。25 cm 配置已进行人工遥控动态定位测试。探索状态、目标超时、阿克曼转向约束和闭环控制仍需验证，当前仅用于人工遥控下的规划观察。

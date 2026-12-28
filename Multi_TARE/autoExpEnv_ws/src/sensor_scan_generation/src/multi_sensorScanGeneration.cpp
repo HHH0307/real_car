@@ -19,7 +19,7 @@
 
 #include "message_filters/subscriber.h"
 #include "message_filters/synchronizer.h"
-#include "message_filters/sync_policies/approximate_time.h"
+#include "message_filters/sync_policies/exact_time.h"
 #include "rmw/types.h"
 #include "rmw/qos_profiles.h"
 
@@ -113,27 +113,16 @@ int main(int argc, char** argv)
   message_filters::Subscriber<nav_msgs::msg::Odometry> subOdometry;
   message_filters::Subscriber<sensor_msgs::msg::PointCloud2> subLaserCloud;
 
-  typedef message_filters::sync_policies::ApproximateTime<nav_msgs::msg::Odometry, sensor_msgs::msg::PointCloud2> syncPolicy;
+  typedef message_filters::sync_policies::ExactTime<nav_msgs::msg::Odometry, sensor_msgs::msg::PointCloud2> syncPolicy;
   typedef message_filters::Synchronizer<syncPolicy> Sync;
   boost::shared_ptr<Sync> sync_;
   
-  // Define qos_profile as the pre-defined rmw_qos_profile_sensor_data, but with depth equal to 1.
-  rmw_qos_profile_t qos_profile=
-  {
-    RMW_QOS_POLICY_HISTORY_KEEP_LAST,
-    1,
-    RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT,
-    RMW_QOS_POLICY_DURABILITY_VOLATILE,
-    RMW_QOS_DEADLINE_DEFAULT,
-    RMW_QOS_LIFESPAN_DEFAULT,
-    RMW_QOS_POLICY_LIVELINESS_SYSTEM_DEFAULT,
-    RMW_QOS_LIVELINESS_LEASE_DURATION_DEFAULT,
-    false
-  };
+  // FAST-LIO2 uses the same scan-end stamp for both reliable streams.
+  auto qos_profile = rclcpp::QoS(10).get_rmw_qos_profile();
 
   subOdometry.subscribe(nh, "/"+robot_name+"/state_estimation", qos_profile);
   subLaserCloud.subscribe(nh, "/"+robot_name+"/registered_scan", qos_profile);
-  sync_.reset(new Sync(syncPolicy(100), subOdometry, subLaserCloud));
+  sync_.reset(new Sync(syncPolicy(10), subOdometry, subLaserCloud));
   sync_->registerCallback(std::bind(laserCloudAndOdometryHandler, placeholders::_1, placeholders::_2));
   pubOdometryPointer = nh->create_publisher<nav_msgs::msg::Odometry>("/"+robot_name+"/state_estimation_at_scan", 5);
 
@@ -142,5 +131,9 @@ int main(int argc, char** argv)
   pubLaserCloud = nh->create_publisher<sensor_msgs::msg::PointCloud2>("/"+robot_name+"/sensor_scan", 2);
   
   rclcpp::spin(nh);
+  sync_.reset();
+  tfBroadcasterPointer.reset();
+  pubLaserCloud.reset();
+  pubOdometryPointer.reset();
   return 0;
 }

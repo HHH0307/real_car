@@ -31,7 +31,7 @@ def topics(robot):
         prefix + 'terrain_map': 'PointCloud2', prefix + 'terrain_map_ext': 'PointCloud2',
         prefix + 'preview/way_point': 'PointStamped', prefix + 'preview/global_path': 'Path',
         prefix + 'preview/local_path': 'Path', prefix + 'preview/path_map': 'Path',
-        prefix + 'preview/path': 'Path',
+        prefix + 'preview/path': 'Path', prefix + 'preview/waypoint_valid': 'Bool',
     }
 
 
@@ -43,12 +43,16 @@ class Sample:
         self.frame = self.child = ''
         self.size = None
         self.backwards = False
+        self.valid = None
 
     def receive(self, msg):
         self.last = time.monotonic()
         if not self.count:
             self.first = self.last
         self.count += 1
+        if not hasattr(msg, 'header'):
+            self.valid = msg.data
+            return
         stamp = msg.header.stamp
         ns = stamp.sec * 10**9 + stamp.nanosec
         if self.stamps and ns < self.stamps[-1]:
@@ -66,6 +70,8 @@ class Sample:
             return '未收到消息'
         span = self.last - self.first
         rate = f'{(self.count - 1) / span:.1f} Hz' if span else '仅 1 帧'
+        if self.valid is not None:
+            return f'{rate}，距末帧 {now - self.last:.2f}s，' + ('航点有效' if self.valid else '无有效航点')
         size = '' if self.size is None else f'，末帧 {self.size} 点'
         return f'{rate}，距末帧 {now - self.last:.2f}s{size}，{self.frame}'
 
@@ -79,7 +85,8 @@ def check(robot, seconds):
     from nav_msgs.msg import Odometry, Path
     from sensor_msgs.msg import Imu, PointCloud2
 
-    types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2)}
+    from std_msgs.msg import Bool
+    types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2, Bool)}
     rclpy.init(args=[])
     node = rclpy.create_node('real_car_check')
     try:
@@ -103,6 +110,7 @@ def report(robot, samples, node, connected):
     errors, warnings = [], []
     now = time.monotonic()
     world = robot + '/map'
+    state = samples[f'/{robot}/preview/waypoint_valid']
     for name, sample in samples.items():
         pubs = node.get_publishers_info_by_topic(name)
         names = ', '.join(p.node_name for p in pubs) or '无发布节点'
@@ -110,7 +118,15 @@ def report(robot, samples, node, connected):
         planning = '/preview/' in name
         if len(pubs) != 1:
             errors.append(f'{name} 发布端数量为 {len(pubs)}，应为 1')
-        elif not sample.count or now - sample.last > 2.5:
+        if name.endswith('/waypoint_valid'):
+            if not sample.count or now - sample.last > 2.5:
+                errors.append('航点有效性状态停更，请检查 TARE 和输入数据')
+            elif state.valid is False:
+                warnings.append('当前没有有效航点，局部避障路径应为空或停止更新')
+            continue
+        if not sample.count or now - sample.last > 2.5:
+            if state.valid is False and name.endswith(('/way_point', '/path', '/path_map')):
+                continue
             (warnings if planning else errors).append(f'{name} 无近期数据')
         if not sample.count:
             continue

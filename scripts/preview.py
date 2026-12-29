@@ -35,7 +35,8 @@ def specs(robot):
         if package == 'tare_planner':
             namespace = preview
             params = dict(config['tare'], robot_num=1, robot_public_name_='robot',
-                          publish_initial_waypoint=False,
+                          publish_initial_waypoint=False, preview_only=True,
+                          marker_timeout=config["local_planner"]["goalTimeout"],
                           sub_state_estimation_topic_=prefix + '/state_estimation_at_scan',
                           sub_registered_scan_topic_=prefix + '/registered_scan',
                           sub_terrain_map_topic_=prefix + '/terrain_map',
@@ -55,6 +56,7 @@ def specs(robot):
         elif package == 'local_planner':
             params['pathFolder'] = str(PATHS)
             params["waitForGoal"] = True
+            remaps.append((prefix + "/waypoint_valid", preview + "/waypoint_valid"))
             for name in ('way_point', 'path', 'path_map', 'free_paths', 'joy', 'speed',
                          'check_obstacle', 'navigation_boundary', 'added_obstacles'):
                 remaps.append((prefix + '/' + name, preview + '/' + name))

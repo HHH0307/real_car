@@ -86,6 +86,8 @@ double joyToSpeedDelay = 2.0;
 double joyToCheckObstacleDelay = 5.0;
 double goalClearRange = 0.5;
 bool goalReceived = false;
+double goalTimeout = 0.0;
+std::chrono::steady_clock::time_point goalDeadline;
 double goalX = 0;
 double goalY = 0;
 
@@ -264,6 +266,18 @@ void joystickHandler(const sensor_msgs::msg::Joy::ConstSharedPtr joy)
 
 void goalHandler(const geometry_msgs::msg::PointStamped::ConstSharedPtr goal)
 {
+  if (goalTimeout > 0.0) {
+    const double age = nh->now().seconds() - rclcpp::Time(goal->header.stamp).seconds();
+    if (goal->header.frame_id != robot_name + "/map" || !std::isfinite(goal->point.x) ||
+        !std::isfinite(goal->point.y) || !std::isfinite(goal->point.z) ||
+        age < -0.1 || age >= goalTimeout) {
+      goalReceived = false;
+      return;
+    }
+    // Count transport delay, then use monotonic time even when ROS time stops.
+    goalDeadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(goalTimeout - std::max(0.0, age)));
+  }
   goalReceived = true;
   goalX = goal->point.x;
   goalY = goal->point.y;
@@ -641,6 +655,17 @@ int main(int argc, char** argv)
 
   auto subJoystick = nh->create_subscription<sensor_msgs::msg::Joy>("/"+robot_name+"/joy", 5, joystickHandler);
 
+  goalTimeout = nh->declare_parameter<double>("goalTimeout", 2.5);
+  if (!waitForGoal) goalTimeout = 0.0;
+  else if (!std::isfinite(goalTimeout) || goalTimeout <= 0.0 || goalTimeout > 60.0)
+    throw std::invalid_argument("goalTimeout must be in (0, 60] seconds");
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr subValidity;
+  if (waitForGoal) {
+    subValidity = nh->create_subscription<std_msgs::msg::Bool>("waypoint_valid", 1,
+        [](std_msgs::msg::Bool::ConstSharedPtr msg) {
+          if (!msg->data) goalReceived = false;
+        });
+  }
   auto subGoal = nh->create_subscription<geometry_msgs::msg::PointStamped> ("/"+robot_name+"/way_point", 5, goalHandler);
 
   auto subSpeed = nh->create_subscription<std_msgs::msg::Float32>("/"+robot_name+"/speed", 5, speedHandler);
@@ -700,9 +725,30 @@ int main(int argc, char** argv)
   rclcpp::Rate rate(100);
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(nh);
+  bool hadGoal = false;
   while (rclcpp::ok()) {
     executor.spin_some();
-    if (waitForGoal && !goalReceived) { rate.sleep(); continue; }
+    if (waitForGoal) {
+      if (goalReceived && std::chrono::steady_clock::now() >= goalDeadline) {
+        goalReceived = false;
+        RCLCPP_WARN(nh->get_logger(), "Waypoint timed out, clearing preview paths");
+      }
+      if (!goalReceived) {
+        if (hadGoal) {
+          nav_msgs::msg::Path empty;
+          empty.header.stamp = nh->now();
+          empty.header.frame_id = robot_name + "/vehicle";
+          pubPath->publish(empty);
+          empty.header.frame_id = robot_name + "/map";
+          pubPath_map->publish(empty);
+          hadGoal = false;
+        }
+        newLaserCloud = newTerrainCloud = false;
+        rate.sleep();
+        continue;
+      }
+      hadGoal = true;
+    }
 
     if (newLaserCloud || newTerrainCloud) {
       if (newLaserCloud) {

@@ -27,6 +27,7 @@
 #include <sensor_msgs/msg/joy.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/bool.hpp>
+#include <visualization_msgs/msg/marker.hpp>
 #include <std_msgs/msg/empty.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/int32.hpp>
@@ -203,6 +204,12 @@ private:
   bool keypose_cloud_update_;
   bool initialized_;
   bool lookahead_point_update_;
+  bool preview_only_ = false;
+  double marker_timeout_ = 2.5;
+  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr preview_marker_;
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr validity_pub_;
+  void PublishPreview(const exploration_path_ns::ExplorationPath& global,
+                      const exploration_path_ns::ExplorationPath& local);
   bool relocation_;
   bool start_exploration_;
   bool exploration_finished_;

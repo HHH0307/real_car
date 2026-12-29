@@ -628,6 +628,11 @@ void ViewPointManager::CheckViewPointLineOfSight()
   int robot_viewpoint_ind = grid_->Sub2Ind(robot_sub);
   SetViewPointInLineOfSight(robot_viewpoint_ind, true);
   SetViewPointInCurrentFrameLineOfSight(robot_viewpoint_ind, true);
+  // Rays start at index 1. Apply the same expiry rule to the origin,
+  // otherwise one old hit blocks this cell indefinitely after driving away.
+  if (vp_.kCheckDynamicObstacleCollision &&
+      GetViewPointCollisionFrameCount(robot_viewpoint_ind) > vp_.kCollisionFrameCountMax)
+    SetViewPointCollision(robot_viewpoint_ind, false);
 
   std::vector<bool> checked(vp_.kViewPointNumber, false);
   std::vector<Eigen::Vector3i> ray_cast_cells;
@@ -761,40 +766,30 @@ void ViewPointManager::CheckViewPointConnectivity()
   Eigen::Vector3i robot_sub = GetViewPointSub(robot_position_);
   MY_ASSERT(grid_->InRange(robot_sub));
   int robot_ind = grid_->Sub2Ind(robot_sub);
-  int robot_array_ind = grid_->GetArrayInd(robot_sub);
+  // The nearest free cell may be behind a wall. Starting the flood there
+  // can leave the connected set disjoint from the current line of sight.
+  // Always drop the previous component, including on a failed search.
+  for (auto& viewpoint : viewpoints_)
+    viewpoint.SetConnected(false);
+
   if (ViewPointInCollision(robot_ind))
   {
-    // std::cout << "ViewPointManager::CheckViewPointConnectivity: robot in collision" << std::endl;
-    // return;
-    // Find the nearest viewpoint that is not in collision
-    bool found_collision_free_viewpoint = false;
-    double min_dist_to_robot = DBL_MAX;
-    for (int i = 0; i < vp_.kViewPointNumber; i++)
+    int seed = -1;
+    double best = DBL_MAX;
+    for (const int i : connected_neighbor_indices_[robot_ind])
     {
-      int array_ind = grid_->GetArrayInd(i);
-      if (!ViewPointInCollision(i))
+      if (ViewPointInCollision(i) || !ViewPointInCurrentFrameLineOfSight(i))
+        continue;
+      const auto point = GetViewPointPosition(i);
+      const double distance = (Eigen::Vector3d(point.x, point.y, point.z) - robot_position_).squaredNorm();
+      if (distance < best)
       {
-        geometry_msgs::msg::Point position = GetViewPointPosition(i);
-        Eigen::Vector3d viewpoint_position(position.x, position.y, position.z);
-        double dist_to_robot = (viewpoint_position - robot_position_).norm();
-        if (dist_to_robot < min_dist_to_robot)
-        {
-          min_dist_to_robot = dist_to_robot;
-          robot_ind = i;
-          robot_array_ind = array_ind;
-          found_collision_free_viewpoint = true;
-        }
+        best = distance;
+        seed = i;
       }
     }
-    if (!found_collision_free_viewpoint)
-    {
-      std::cout << "All viewpoints in collision, exisiting" << std::endl;
-      return;
-    }
-  }
-  for (auto& viewpoint : viewpoints_)
-  {
-    viewpoint.SetConnected(false);
+    if (seed < 0) return;
+    robot_ind = seed;
   }
   std::vector<bool> checked(vp_.kViewPointNumber, false);
   checked[robot_ind] = true;

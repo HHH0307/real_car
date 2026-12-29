@@ -40,6 +40,16 @@ class FieldTests(unittest.TestCase):
         self.assertFalse(any('cmd_vel' in topic or 'robot_1' in topic for topic in self.samples))
         self.assertEqual(self.report(), 0)
 
+    def test_waiting_for_target(self):
+        self.samples['/robot_3/preview/waypoint_valid'].valid = False
+        self.samples['/robot_3/preview/way_point'].count = 0
+        self.assertEqual(self.report(), 0)
+        self.assertIn('当前没有有效航点', self.out.getvalue())
+
+    def test_validity_dropout(self):
+        self.samples['/robot_3/preview/waypoint_valid'].count = 0
+        self.assertEqual(self.report(), 1)
+
     def test_no_path_is_advisory(self):
         self.samples['/robot_3/preview/path_map'].size = 0
         self.assertEqual(self.report(), 0)

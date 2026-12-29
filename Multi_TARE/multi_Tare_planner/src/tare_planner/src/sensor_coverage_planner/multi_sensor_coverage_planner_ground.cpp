@@ -386,6 +386,15 @@ SensorCoveragePlanner3D::SensorCoveragePlanner3D()
 
 bool SensorCoveragePlanner3D::initialize() {
   ReadParameters();
+  preview_only_ = declare_parameter<bool>("preview_only", false);
+  if (preview_only_) {
+    validity_pub_ = create_publisher<std_msgs::msg::Bool>("waypoint_valid", 1);
+    preview_marker_ = create_publisher<visualization_msgs::msg::Marker>("waypoint_marker", 1);
+    marker_timeout_ = declare_parameter<double>("marker_timeout", 2.5);
+    if (!std::isfinite(marker_timeout_) || marker_timeout_ <= 0 || marker_timeout_ > 60 ||
+        !std::isfinite(kLookAheadDistance) || kLookAheadDistance <= 0 || kLookAheadDistance > 20)
+      throw std::invalid_argument("Invalid preview timeout or lookahead");
+  }
   // FAST-LIO2 may already be publishing before the first timer callback.
   start_time_ = this->now();
   global_direction_switch_time_ = start_time_;
@@ -875,6 +884,7 @@ void SensorCoveragePlanner3D::MergerGraphEdgeCallback(const tare_planner::msg::M
 
 void SensorCoveragePlanner3D::JoystickCallback(
     const sensor_msgs::msg::Joy::ConstSharedPtr joy_msg) {
+  if (preview_only_) return;
   if (kResetWaypointJoystickAxesID >= 0 &&
       kResetWaypointJoystickAxesID < joy_msg->axes.size()) {
     if (reset_waypoint_joystick_axis_value_ > -0.1 &&
@@ -898,6 +908,7 @@ void SensorCoveragePlanner3D::JoystickCallback(
 
 void SensorCoveragePlanner3D::ResetWaypointCallback(
     const std_msgs::msg::Empty::ConstSharedPtr empty_msg) {
+  if (preview_only_) return;
   reset_waypoint_ = true;
 
   // Set waypoint to the current robot position to stop the robot in place
@@ -2360,6 +2371,87 @@ bool SensorCoveragePlanner3D::GetLookAheadPoint_Localpath(const exploration_path
   return true;
 }
 
+// Only use geometry computed this cycle. Never extrapolate past the path or
+// send the preview target to a navigation action/goal topic.
+void SensorCoveragePlanner3D::PublishPreview(
+    const exploration_path_ns::ExplorationPath& global,
+    const exploration_path_ns::ExplorationPath& local)
+{
+  const auto stamp = now();
+  const auto frame = robot_name + "/map";
+  auto publish_path = [&](const auto& path, const auto& publisher) {
+    auto msg = path.GetPath();
+    if (path.GetLength() < 0.25) msg.poses.clear();
+    msg.header.frame_id = frame;
+    msg.header.stamp = stamp;
+    publisher->publish(msg);
+  };
+  publish_path(global, global_path_publisher_);
+  publish_path(local, local_tsp_path_publisher_);
+
+  const Eigen::Vector3d robot(robot_position_.x, robot_position_.y, robot_position_.z);
+  // A one-node local path is the robot itself. A return route is not an
+  // exploration target. Prefer a fresh local coverage path when available.
+  const bool cover = local.nodes_.size() > 1 && !local_coverage_planner_->IsLocalCoverageComplete();
+  const auto& nodes = cover ? local.nodes_ : global.nodes_;
+  std_msgs::msg::Bool valid;
+  valid.data = false;
+  Eigen::Vector3d target = robot;
+  if (nodes.size() > 1 && (cover || robot_statu_ == grid_world_ns::RobotStatus::Global_tsp))
+  {
+    int start = 0;
+    for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
+      if (nodes[i].type_ == exploration_path_ns::NodeType::ROBOT) { start = i; break; }
+    const int step = start + 1 < static_cast<int>(nodes.size()) ? 1 : -1;
+    for (int i = start + step; i >= 0 && i < static_cast<int>(nodes.size()); i += step)
+    {
+      const Eigen::Vector3d delta = nodes[i].position_ - robot;
+      const double distance = delta.head<2>().norm();
+      if (!delta.allFinite() || distance > kLookAheadDistance) break;
+      if (distance < 0.25) continue;
+      // Require a connected, visible endpoint and a clear direct segment.
+      const int index = viewpoint_manager_->GetViewPointInd(nodes[i].position_);
+      if (!viewpoint_manager_->InRange(index) || !viewpoint_manager_->ViewPointConnected(index) ||
+          !viewpoint_manager_->InCurrentFrameLineOfSight(nodes[i].position_)) break;
+      bool clear = true;
+      const int samples = static_cast<int>(std::ceil(distance / 0.1));
+      for (int j = 1; j <= samples; ++j)
+        if (viewpoint_manager_->InCollision(robot + delta * (double(j) / samples))) {
+          clear = false;
+          break;
+        }
+      if (!clear) break;
+      target = nodes[i].position_;
+      valid.data = true;
+      if (nodes[i].type_ == exploration_path_ns::NodeType::LOCAL_VIEWPOINT) break;
+    }
+  }
+  validity_pub_->publish(valid);
+  lookahead_point_update_ = valid.data;
+  visualization_msgs::msg::Marker marker;
+  marker.header.frame_id = frame;
+  marker.header.stamp = stamp;
+  marker.ns = "preview";
+  marker.type = visualization_msgs::msg::Marker::SPHERE;
+  marker.action = valid.data ? visualization_msgs::msg::Marker::ADD : visualization_msgs::msg::Marker::DELETE;
+  marker.lifetime = rclcpp::Duration::from_seconds(marker_timeout_);
+  marker.pose.orientation.w = 1.0;
+  marker.pose.position.x = target.x();
+  marker.pose.position.y = target.y();
+  marker.pose.position.z = target.z();
+  marker.scale.x = marker.scale.y = marker.scale.z = 0.35;
+  marker.color.r = marker.color.a = 1.0;
+  marker.color.g = 0.32;
+  preview_marker_->publish(marker);
+  if (!valid.data) return;
+  lookahead_point_ = target;
+  geometry_msgs::msg::PointStamped waypoint;
+  waypoint.header.frame_id = frame;
+  waypoint.header.stamp = stamp;
+  waypoint.point = marker.pose.position;
+  waypoint_pub_->publish(waypoint);
+}
+
 void SensorCoveragePlanner3D::PublishWaypoint() {
   geometry_msgs::msg::PointStamped waypoint;
   if (exploration_finished_ && near_home_ && kRushHome) 
@@ -2508,7 +2600,7 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
 
   if (!initialized_)  // 等待初始化完成（获取车辆当前状态）
   {
-    if (this->get_parameter("publish_initial_waypoint").as_bool()) SendInitialWaypoint();
+    if (!preview_only_ && this->get_parameter("publish_initial_waypoint").as_bool()) SendInitialWaypoint();
     start_time_ = this->get_clock()->now();
     global_direction_switch_time_ = this->get_clock()->now();  // 全局方向切换时间
     return;
@@ -2518,7 +2610,11 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
   
   RCLCPP_DEBUG(this->get_logger(), "++++++++++++++++++++++++++++++ start ++++++++++++++++++++++++++++++");
   
-  if (keypose_cloud_update_)  
+  if (preview_only_ && !keypose_cloud_update_) {
+    PublishPreview({}, {});
+    return;
+  }
+  if (keypose_cloud_update_)
   {
     keypose_cloud_update_ = false;
 
@@ -2528,9 +2624,12 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     update_representation_timer.Start();
     UpdateGlobalRepresentation();  
     int viewpoint_candidate_count = UpdateViewPoints();
+    RCLCPP_DEBUG(get_logger(), "cycle candidates=%d finished=%d", viewpoint_candidate_count,
+                 exploration_finished_);
     if (viewpoint_candidate_count == 0)
     {
-      RCLCPP_WARN(this->get_logger(), "Cannot get candidate viewpoints, skipping this round");
+      if (preview_only_) PublishPreview({}, {});
+      RCLCPP_WARN(this->get_logger(), "No candidate viewpoints; waiting for next scan");
       return;
     }
 
@@ -2562,6 +2661,8 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     Get_subgrid_paths(near_localcoverage_subgrid_paths, keypose_graph_);
     LocalPlanning_opt(uncovered_point_num, uncovered_frontier_point_num, near_localcoverage_subgrid_paths, local_path);
     local_path_sort = SortLocalPath(local_path);
+    RCLCPP_DEBUG(get_logger(), "coverage surface=%d frontier=%d nodes=%zu",
+                 uncovered_point_num, uncovered_frontier_point_num, local_path.nodes_.size());
     bool is_global_tsp = Is_Global_Planner(local_path_sort);
     last_isglobal_tsp_ = is_global_tsp;
     std::vector<int> global_cell_tsp_order;            
@@ -2600,7 +2701,7 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     near_home_ = GetRobotToHomeDistance() < kRushHomeDist;       // 靠近起点
     at_home_ = GetRobotToHomeDistance() < kAtHomeDistThreshold;  // 在起点位置
 
-    if (all_return_home &&
+    if (!preview_only_ && all_return_home &&
         local_coverage_planner_->IsLocalCoverageComplete() &&  // 局部规划完成（无候选点）
         (this->get_clock()->now() - start_time_).seconds() > 5)
     {
@@ -2621,7 +2722,11 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
 
     is_close_to_goal_cell_ = false;  // 使用 扩展
 
-    if (robot_statu_ == grid_world_ns::RobotStatus::Far_planner)  
+    if (preview_only_)
+    {
+      PublishPreview(global_path, local_path_sort);
+    }
+    else if (robot_statu_ == grid_world_ns::RobotStatus::Far_planner)
     {
       GetLookAheadPoint_Globalpath_Far(global_path, lookahead_point_);
       RCLCPP_INFO(this->get_logger(), "robot_statu_= Far_planner");
@@ -2663,7 +2768,7 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
       RCLCPP_DEBUG(this->get_logger(), "====== z= %f", robot_position_.z);
     }
     
-    PublishWaypoint();  // 发布 waypint
+    if (!preview_only_) PublishWaypoint();
     
     overall_processing_timer.Stop(false);
     overall_runtime_ = overall_processing_timer.GetDuration("ms");  // 记录运行时间
@@ -2676,8 +2781,10 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     visualizer_->PublishMarkers();
 
     // 发布规划结果可视化和运行时间
-    PublishLocalPlanningVisualization(local_path);
-    PublishGlobalPlanningVisualization(global_path, local_path);
+    if (!preview_only_) {
+      PublishLocalPlanningVisualization(local_path);
+      PublishGlobalPlanningVisualization(global_path, local_path);
+    }
     PublishRuntime();
   }
 }

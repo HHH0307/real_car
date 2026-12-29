@@ -37,13 +37,11 @@ Visualization Manager:
       Topic:
         Value: /ROBOT_NAME/state_estimation
       Keep: 20
-    - Class: rviz_default_plugins/PointStamped
+    - Class: rviz_default_plugins/Marker
       Name: TARE waypoint
       Enabled: true
       Topic:
-        Value: /ROBOT_NAME/preview/way_point
-      Color: 255; 91; 76
-      Radius: 0.2
+        Value: /ROBOT_NAME/preview/waypoint_marker
     - Class: rviz_default_plugins/Path
       Name: Global route
       Enabled: true

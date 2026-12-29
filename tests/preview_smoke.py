@@ -11,6 +11,7 @@ os.environ.update(ROS_DOMAIN_ID='179', ROS_LOCALHOST_ONLY='1')
 
 import rclpy
 from geometry_msgs.msg import PointStamped
+from std_msgs.msg import Bool
 from nav_msgs.msg import Odometry, Path as Route
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, PointField
@@ -20,7 +21,7 @@ TOPICS = {
     'state_estimation': Odometry, 'registered_scan': PointCloud2,
     'state_estimation_at_scan': Odometry, 'terrain_map': PointCloud2,
     'terrain_map_ext': PointCloud2, 'preview/way_point': PointStamped,
-    'preview/global_path': Route, 'preview/local_path': Route, 'preview/path_map': Route,
+    'preview/waypoint_valid': Bool, 'preview/global_path': Route, 'preview/local_path': Route, 'preview/path_map': Route,
 }
 
 
@@ -51,6 +52,8 @@ def run(node):
 
     def receive(topic, msg):
         seen[topic] += 1
+        if topic == 'preview/waypoint_valid' and msg.data:
+            seen['valid_goals'] += 1
         if topic == 'registered_scan':
             assert msg.header.frame_id == 'robot_2/map' and msg.data == cloud.data
         if topic == 'state_estimation':
@@ -80,7 +83,9 @@ def run(node):
         print('收到消息', seen, '多点路径', paths)
         assert not any('cmd_vel' in t for t, _ in node.get_topic_names_and_types())
         assert all(seen[t] for t in TOPICS)
-        assert paths['preview/global_path'] and paths['preview/path_map']
+        assert min(seen['preview/' + k] for k in ('waypoint_valid', 'global_path', 'local_path')) >= 12
+        assert seen['valid_goals'] and paths['preview/local_path'] and paths['preview/path_map']
+        assert abs(seen['valid_goals'] - seen['preview/way_point']) <= 1
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGINT)

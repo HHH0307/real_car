@@ -36,8 +36,12 @@ class PreviewTests(unittest.TestCase):
                 if pkg == 'tare_planner':
                     self.assertEqual(ns, prefix + '/preview')
                     self.assertFalse(params['publish_initial_waypoint'])
+                    self.assertTrue(params['preview_only'])
+                    self.assertEqual(params['marker_timeout'], 2.5)
                     self.assertEqual(params['pub_waypoint_topic_'], ns + '/way_point')
                     self.assertEqual(params['robot_num'], 1)
                 if pkg == 'local_planner':
                     self.assertTrue(params['waitForGoal'])
+                    self.assertEqual(params['goalTimeout'], 2.5)
+                    self.assertEqual(dict(remaps)[prefix + '/waypoint_valid'], prefix + '/preview/waypoint_valid')
                     self.assertEqual(dict(remaps)[prefix + '/way_point'], prefix + '/preview/way_point')

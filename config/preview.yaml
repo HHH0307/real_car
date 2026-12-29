@@ -46,6 +46,8 @@ terrain_analysis_ext:
   ceilingFilteringThre: 2.0
   localTerrainMapRadius: 4.0
 local_planner:
+  # 航点寿命（秒），与 RViz 标记共用；false 状态立即撤销。
+  goalTimeout: 2.5
   vehicleLength: 0.6
   vehicleWidth: 0.6
   sensorOffsetX: 0.0
@@ -90,29 +92,29 @@ tare:
   kRushHome: false
   kUseTerrainHeight: false
   kCheckTerrainCollision: true
-  kExtendWayPoint: true
+  kExtendWayPoint: false
   kUseLineOfSightLookAheadPoint: true
-  kNoExplorationReturnHome: true
+  kNoExplorationReturnHome: false
   kExtendWayPointDistanceBig: 8.0
   kExtendWayPointDistanceSmall: 3.5
   kKeyposeCloudDwzFilterLeafSize: 0.2
   kRushHomeDist: 5.0
   kAtHomeDistThreshold: 0.5
   kTerrainCollisionThreshold: 0.5
-  kLookAheadDistance: 8.0
+  kLookAheadDistance: 2.0
   kUseMomentum: false
   kDirectionChangeCounterThr: 6
   kDirectionNoChangeCounterThr: 5
   kResetWaypointJoystickAxesID: 2
   kUseFrontier: true
   kFrontierClusterTolerance: 1.0
-  kFrontierClusterMinSize: 10
+  kFrontierClusterMinSize: 4
   kUseCoverageBoundaryOnFrontier: false
   kUseCoverageBoundaryOnObjectSurface: false
   rolling_occupancy_grid/resolution_x: 0.3
   rolling_occupancy_grid/resolution_y: 0.3
   rolling_occupancy_grid/resolution_z: 0.3
-  kSurfaceCloudDwzLeafSize: 0.3
+  kSurfaceCloudDwzLeafSize: 0.18
   kCollisionCloudDwzLeafSize: 0.2
   kKeyposeCloudStackNum: 5
   kPointCloudRowNum: 50
@@ -134,37 +136,40 @@ tare:
   viewpoint_manager/number_x: 50
   viewpoint_manager/number_y: 50
   viewpoint_manager/number_z: 1
-  viewpoint_manager/resolution_x: 0.6
-  viewpoint_manager/resolution_y: 0.6
+  viewpoint_manager/resolution_x: 0.3
+  viewpoint_manager/resolution_y: 0.3
   viewpoint_manager/resolution_z: 0.0
   kConnectivityHeightDiffThr: 0.25
   kGreedyViewPointSampleRange: 3
   kLocalPathOptimizationItrMax: 10
-  kViewPointCollisionMargin: 0.5
+  # 仅用于室内人工遥控预览。历史包近场地面约在机体下方 0.20 m。
+  # 请按车体包络、原点高度、低矮障碍物及坡度重新验证以下阈值。
+  kViewPointCollisionMargin: 0.45
   kViewPointCollisionMarginZPlus: 0.5
-  kViewPointCollisionMarginZMinus: 0.5
+  kViewPointCollisionMarginZMinus: 0.12
   kCollisionGridZScale: 1.0
-  kCollisionGridResolutionX: 0.2
-  kCollisionGridResolutionY: 0.2
+  kCollisionGridResolutionX: 0.1
+  kCollisionGridResolutionY: 0.1
   kCollisionGridResolutionZ: 0.0
   kCollisionPointThr: 1
-  kLineOfSightStopAtNearestObstacle: false
+  kLineOfSightStopAtNearestObstacle: true
   kViewPointHeightFromTerrain: 0.75
   kViewPointHeightFromTerrainChangeThreshold: 0.6
-  kCheckDynamicObstacleCollision: false
+  kCheckDynamicObstacleCollision: true
   kCollisionFrameCountMax: 3
-  kSensorRange: 7.5
-  kNeighborRange: 3.0
+  # 覆盖模型的有效观测半径与访问半径，单位为米。
+  kSensorRange: 3.0
+  kNeighborRange: 0.8
   kCoverageOcclusionThr: 0.3
   kCoverageDilationRadius: 0.5
   kGridWorldXNum: 121
   kGridWorldYNum: 121
-  kGridWorldZNum: 121
+  kGridWorldZNum: 41
   kGridWorldCellHeight: 3.0
   kGridWorldNearbyGridNum: 5
-  kMinAddPointNumSmall: 40
-  kMinAddPointNumBig: 60
-  kMinAddFrontierPointNum: 20
+  kMinAddPointNumSmall: 5
+  kMinAddPointNumBig: 10
+  kMinAddFrontierPointNum: 4
   kCellExploringToCoveredThr: 1
   kCellCoveredToExploringThr: 10
   kCellExploringToAlmostCoveredThr: 10

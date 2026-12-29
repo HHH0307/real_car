@@ -11,6 +11,7 @@ import rclpy
 from geometry_msgs.msg import PointStamped
 from nav_msgs.msg import Path as Route
 from std_msgs.msg import Bool
+from rcl_interfaces.srv import GetParameters
 
 WS = Path(__file__).resolve().parents[1] / 'Multi_TARE/autoExpEnv_ws/install/local_planner'
 PREFIX = '/robot_1/preview/'
@@ -46,7 +47,21 @@ def run(node):
             if goal.get_subscription_count() and valid.get_subscription_count() and all(
                     node.count_publishers(PREFIX + name) for name in ('path', 'path_map')):
                 break
-        spin(.5)
+        else:
+            raise RuntimeError('规划话题未就绪，请重新执行 ./build.sh tare')
+        # Publishers exist before path loading completes. Only the running
+        # executor can answer this parameter request.
+        client = node.create_client(GetParameters, PREFIX + 'localPlanner/get_parameters')
+        if not client.wait_for_service(timeout_sec=5):
+            raise RuntimeError('局部规划器参数服务未发现')
+        future = client.call_async(GetParameters.Request(names=['waitForGoal', 'goalTimeout']))
+        deadline = time.monotonic() + 30
+        while not future.done() and time.monotonic() < deadline:
+            spin(.02)
+        if not future.done():
+            raise RuntimeError('等待路径加载和参数服务响应超时')
+        wait, timeout = future.result().values
+        assert wait.bool_value and timeout.double_value == .6, '航点保护参数未生效'
         msg = PointStamped()
         msg.header.frame_id = 'robot_1/map'
         msg.point.x = 1.

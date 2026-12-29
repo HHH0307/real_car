@@ -308,6 +308,9 @@ public:
                                            bool use_array_ind = false);
 
   int GetViewPointCandidate();
+  int DiagnosticSeed() const { return diagnostic_seed_; }
+  const auto& OriginHits() const { return origin_hits_; }
+  bool StrictVisibility() const { return strict_visibility_; }
   std::vector<int> GetViewPointCandidateIndices() const
   {
     return candidate_indices_;
@@ -346,6 +349,10 @@ public:
   grid_world_ns::RobotStatus robot_statu_;
 
 private:
+  int diagnostic_seed_ = -1;
+  bool strict_visibility_ = false;
+  std::vector<geometry_msgs::msg::Point> origin_hits_;
+
   void ComputeConnectedNeighborIndices();
   void ComputeInRangeNeighborIndices();
   void GetCandidateViewPointGraph(std::vector<std::vector<int>>& graph, std::vector<std::vector<double>>& dist,

@@ -51,6 +51,18 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(self.report(), 1)
         self.assertIn("拓扑快照停更", self.out.getvalue())
 
+    def test_nonempty_path_after_withdrawal(self):
+        self.assertIn('/robot_3/preview/collision_cloud', self.samples)
+        state = self.samples['/robot_3/preview/waypoint_valid']
+        state.valid = False
+        state.invalid_since = time.monotonic() - 2
+        path = self.samples['/robot_3/preview/path_map']
+        path.size = 101
+        self.assertEqual(self.report(), 1)
+        self.assertIn('航点撤销后仍发布非空路径', self.out.getvalue())
+        path.size = 0
+        self.assertEqual(self.report(), 0)
+
     def test_validity_dropout(self):
         self.samples['/robot_3/preview/waypoint_valid'].count = 0
         self.assertEqual(self.report(), 1)

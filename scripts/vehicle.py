@@ -53,10 +53,14 @@ def load(choice=None):
         ports = [lidar[k] for k in ('msop_port', 'difop_port')]
         if any(type(p) is not int or not 1 <= p <= 65535 for p in ports) or ports[0] == ports[1]:
             raise ValueError('雷达 UDP 端口必须是 1 到 65535 内不同的整数')
+        for role, default in [('imu', '1a86:55d4'), ('chassis', '10c4:ea60')]:
+            model = cfg[role].setdefault('usb_id', default)
+            if model not in ('10c4:ea60', '1a86:55d4', '1a86:7523'):
+                raise ValueError(f'{role}.usb_id 必须为支持的 USB VID:PID')
         serials = [cfg[k]['serial'] for k in ('imu', 'chassis')]
         if any(not isinstance(s, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,128}', s)
-               for s in serials) or serials[0] == serials[1]:
-            raise ValueError('两个 USB 序列号必须不同，数字序列号请加引号')
+               for s in serials) or (serials[0] == serials[1] and cfg['imu']['usb_id'] == cfg['chassis']['usb_id']):
+            raise ValueError('两路 USB 型号与序列号组合必须不同，数字序列号请加引号')
         filename = cfg['fastlio']['config']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]+\.yaml', filename):
             raise ValueError('fastlio.config 请填写 YAML 文件名')

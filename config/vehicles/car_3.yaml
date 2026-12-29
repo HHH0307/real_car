@@ -12,8 +12,10 @@ lidar:
   difop_port: 2369
 
 imu:
+  usb_id: "1a86:55d4"
   serial: "0003"
 chassis:
+  usb_id: "10c4:ea60"
   serial: "0002"
 
 fastlio:

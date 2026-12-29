@@ -697,42 +697,18 @@ void SensorCoveragePlanner3D::NogoBoundaryCallback(const geometry_msgs::msg::Pol
 // 新增回调：网格世界更新
 void SensorCoveragePlanner3D::NewGridWorldCellStatusCallback(const std_msgs::msg::Int32MultiArray::ConstSharedPtr NewGridWorldCellStatus_msg)
 {
-  if ((int)robot_name.back() != NewGridWorldCellStatus_msg->data.front())  
-  {
-    if (initialized_)  
-    {
-      int num = NewGridWorldCellStatus_msg->data.size() - 1;  
-      int grid_world_ID;
-      int statu;
-      
-      for (int i = 1; i <= (num / 2); i++)  
-      {
-        grid_world_ID = NewGridWorldCellStatus_msg->data[2 * i - 1];
-        statu = NewGridWorldCellStatus_msg->data[2 * i];
-        
-        if (Update_Grid_World_ID_and_Statu_.count(grid_world_ID)) 
-        {
-          if ((Update_Grid_World_ID_and_Statu_[grid_world_ID] == 2 ||
-               Update_Grid_World_ID_and_Statu_[grid_world_ID] == 3) &&
-              statu == 1)  
-          {
-            continue;
-          }
-          else if (statu < Update_Grid_World_ID_and_Statu_[grid_world_ID]) 
-          {
-            continue;
-          }
-          else 
-          {
-            Update_Grid_World_ID_and_Statu_[grid_world_ID] = statu;
-          }
-        }
-        else 
-        {
-          Update_Grid_World_ID_and_Statu_.insert(std::pair<int, int>(grid_world_ID, statu));  
-        }
-      }
-    }
+  const auto& data = NewGridWorldCellStatus_msg->data;
+  // Wire format: numeric sender, followed by (cell index, status) pairs.
+  if (!initialized_ || data.empty() || data.size() % 2 == 0 ||
+      data.front() == robot_id_ || data.front() <= 0 || data.front() > robot_num ||
+      !grid_world_->Initialized()) return;
+  for (size_t i = 1; i < data.size(); i += 2) {
+    if (!grid_world_->IndInBound(data[i]) || data[i+1] < 0 ||
+        data[i+1] > static_cast<int>(grid_world_ns::CellStatus::NOGO)) return;
+  }
+  for (size_t i = 1; i < data.size(); i += 2) {
+    auto& status = Update_Grid_World_ID_and_Statu_[data[i]];
+    status = std::max(status, static_cast<int>(data[i+1]));
   }
 }
 
@@ -2382,7 +2358,7 @@ bool SensorCoveragePlanner3D::GetLookAheadPoint_Localpath(const exploration_path
 // send the preview target to a navigation action/goal topic.
 // Full snapshots replace, rather than accumulate, edges removed by collision checks.
 // Each namespace has a stable id, including when the corresponding set is empty.
-void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, bool fresh)
+void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, bool fresh, const std::string& reason)
 {
   using Marker = visualization_msgs::msg::Marker;
   visualization_msgs::msg::MarkerArray snapshot;
@@ -2423,6 +2399,11 @@ void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, 
         edges.points.push_back(source->GetNodePosition(j));
       }
     }
+    if (merged) {
+      // Preserve edge identity even when two floors project to the same XY.
+      for (const auto& edge : unique)
+        edges.text += std::to_string(edge.first) + "," + std::to_string(edge.second) + ";";
+    }
     append(nodes);
     append(edges);
   };
@@ -2443,6 +2424,41 @@ void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, 
     for (int i : grid_world_->GetNeighborCellIndices()) observed_cells_.insert(i);
   }
   append(candidates);
+  auto blocked = layer("blocked", Marker::POINTS, .08, 1, .25, .2);
+  auto separated = layer("separated", Marker::POINTS, .055, .45, .56, .73);
+  auto hidden = layer("hidden", Marker::POINTS, .07, .94, .47, .93);
+  auto seed = layer("seed", Marker::SPHERE_LIST, .16, .1, 1, .1);
+  auto origin = layer("origin", Marker::CUBE_LIST, .11, 1, .25, .08);
+  auto hits = layer("origin_hits", Marker::POINTS, .1, 1, .06, .12);
+  if (fresh) {
+    auto& vm = *viewpoint_manager_;
+    const int cell = vm.GetViewPointInd(Eigen::Vector3d(robot_position_.x, robot_position_.y, robot_position_.z));
+    if (vm.InRange(cell)) {
+      origin.points.push_back(vm.GetViewPointPosition(cell));
+      origin.text = vm.ViewPointInCollision(cell) ? "blocked" : "free";
+    } else origin.text = "outside";
+    hits.points = vm.OriginHits();
+    if (vm.DiagnosticSeed() >= 0) seed.points.push_back(vm.GetViewPointPosition(vm.DiagnosticSeed()));
+    int visible = 0;
+    for (int i = 0; i < vm.GetViewPointNum(); ++i) {
+      if (vm.ViewPointInCollision(i)) blocked.points.push_back(vm.GetViewPointPosition(i));
+      else {
+        const bool seen = vm.ViewPointInCurrentFrameLineOfSight(i);
+        if (seen) ++visible;
+        if (!vm.ViewPointConnected(i)) separated.points.push_back(vm.GetViewPointPosition(i));
+        else if (vm.StrictVisibility() && !seen) hidden.points.push_back(vm.GetViewPointPosition(i));
+      }
+    }
+    hidden.text = std::to_string(visible);
+    seed.text = vm.StrictVisibility() ? "strict" : "normal";
+  }
+  append(blocked);
+  append(separated);
+  append(hidden);
+  append(seed);
+  append(origin);
+  hits.text = reason;
+  append(hits);
   auto covered = layer("covered", Marker::CUBE_LIST, .35, .3, .8, .55);
   auto exploring = layer("exploring", Marker::CUBE_LIST, .35, 1, .53, .25);
   for (int i : observed_cells_) {
@@ -2500,7 +2516,7 @@ void SensorCoveragePlanner3D::PublishPreview(
     publisher->publish(msg);
     return msg;
   };
-  PublishTopology(publish_path(global, global_path_publisher_), fresh);
+  const auto route = publish_path(global, global_path_publisher_);
   publish_path(local, local_tsp_path_publisher_);
 
   const Eigen::Vector3d robot(robot_position_.x, robot_position_.y, robot_position_.z);
@@ -2511,8 +2527,12 @@ void SensorCoveragePlanner3D::PublishPreview(
   std_msgs::msg::Bool valid;
   valid.data = false;
   Eigen::Vector3d target = robot;
+  std::string reason = !fresh ? "no_scan" :
+      viewpoint_manager_->GetViewPointCandidateIndices().empty() ? "no_candidates" :
+      robot_statu_ == grid_world_ns::RobotStatus::Return_home ? "return_home" : "no_route";
   if (nodes.size() > 1 && (cover || robot_statu_ == grid_world_ns::RobotStatus::Global_tsp))
   {
+    reason = "too_close";
     int start = 0;
     for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
       if (nodes[i].type_ == exploration_path_ns::NodeType::ROBOT) { start = i; break; }
@@ -2521,12 +2541,14 @@ void SensorCoveragePlanner3D::PublishPreview(
     {
       const Eigen::Vector3d delta = nodes[i].position_ - robot;
       const double distance = delta.head<2>().norm();
-      if (!delta.allFinite() || distance > kLookAheadDistance) break;
+      if (!delta.allFinite()) { reason = "nonfinite"; break; }
+      if (distance > kLookAheadDistance) { reason = "too_far"; break; }
       if (distance < 0.25) continue;
       // Require a connected, visible endpoint and a clear direct segment.
       const int index = viewpoint_manager_->GetViewPointInd(nodes[i].position_);
-      if (!viewpoint_manager_->InRange(index) || !viewpoint_manager_->ViewPointConnected(index) ||
-          !viewpoint_manager_->InCurrentFrameLineOfSight(nodes[i].position_)) break;
+      if (!viewpoint_manager_->InRange(index)) { reason = "outside"; break; }
+      if (!viewpoint_manager_->ViewPointConnected(index)) { reason = "disconnected"; break; }
+      if (!viewpoint_manager_->InCurrentFrameLineOfSight(nodes[i].position_)) { reason = "hidden"; break; }
       bool clear = true;
       const int samples = static_cast<int>(std::ceil(distance / 0.1));
       for (int j = 1; j <= samples; ++j)
@@ -2534,7 +2556,7 @@ void SensorCoveragePlanner3D::PublishPreview(
           clear = false;
           break;
         }
-      if (!clear) break;
+      if (!clear) { reason = "segment_blocked"; break; }
       target = nodes[i].position_;
       valid.data = true;
       if (nodes[i].type_ == exploration_path_ns::NodeType::LOCAL_VIEWPOINT) break;
@@ -2557,6 +2579,7 @@ void SensorCoveragePlanner3D::PublishPreview(
   marker.color.r = marker.color.a = 1.0;
   marker.color.g = 0.32;
   preview_marker_->publish(marker);
+  PublishTopology(route, fresh, valid.data ? "valid" : reason);
   if (!valid.data) return;
   lookahead_point_ = target;
   geometry_msgs::msg::PointStamped waypoint;

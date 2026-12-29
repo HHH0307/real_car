@@ -30,6 +30,7 @@ def topics(robot):
         prefix + 'state_estimation': 'Odometry', prefix + 'registered_scan': 'PointCloud2',
         prefix + 'state_estimation_at_scan': 'Odometry', prefix + 'sensor_scan': 'PointCloud2',
         prefix + 'terrain_map': 'PointCloud2', prefix + 'terrain_map_ext': 'PointCloud2',
+        prefix + 'preview/collision_cloud': 'PointCloud2',
         prefix + 'preview/topology': 'MarkerArray',
         prefix + 'preview/way_point': 'PointStamped', prefix + 'preview/global_path': 'Path',
         prefix + 'preview/local_path': 'Path', prefix + 'preview/path_map': 'Path',
@@ -46,6 +47,7 @@ class Sample:
         self.size = None
         self.backwards = False
         self.valid = None
+        self.invalid_since = None
         self.graph = None
         self.graph_error = None
 
@@ -62,6 +64,10 @@ class Sample:
                 return
             msg = msg.markers[0]
         if not hasattr(msg, 'header'):
+            if msg.data:
+                self.invalid_since = None
+            elif self.invalid_since is None:
+                self.invalid_since = self.last
             self.valid = msg.data
             return
         stamp = msg.header.stamp
@@ -98,6 +104,7 @@ def check(robot, seconds):
     from nav_msgs.msg import Odometry, Path
     from sensor_msgs.msg import Imu, PointCloud2
 
+    from rcl_interfaces.srv import GetParameters
     from std_msgs.msg import Bool
     from visualization_msgs.msg import MarkerArray
     types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2, Bool, MarkerArray)}
@@ -110,18 +117,33 @@ def check(robot, seconds):
         for name, kind in topics(robot).items():
             samples[name] = Sample()
             node.create_subscription(types[kind], name, samples[name].receive, qos_profile_sensor_data)
+        client = node.create_client(GetParameters, f'/{robot}/localPlanner/get_parameters')
+        request = None
+        if client.wait_for_service(timeout_sec=1):
+            request = client.call_async(GetParameters.Request(names=['waitForGoal', 'goalTimeout']))
         print(f'正在同时采样 {seconds:g} 秒，请保持定位和规划运行。')
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.1)
-        return report(robot, samples, node, lambda a, b: buffer.can_transform(a, b, Time()))
+        problems = []
+        if request is None or not request.done() or request.exception():
+            problems.append('无法读取局部规划器航点保护参数')
+        else:
+            wait, timeout = request.result().values
+            print(f'局部规划器 waitForGoal={wait.bool_value}，goalTimeout={timeout.double_value:g}s')
+            if not wait.bool_value or not 0 < timeout.double_value <= 60:
+                problems.append('航点保护参数缺失或无效，请执行 ./build.sh tare')
+        subs = node.get_subscriptions_info_by_topic(f'/{robot}/preview/waypoint_valid')
+        if not any(x.node_name == 'localPlanner' and x.node_namespace == '/' + robot for x in subs):
+            problems.append('局部规划器未订阅撤销状态，请检查版本及话题映射')
+        return report(robot, samples, node, lambda a, b: buffer.can_transform(a, b, Time()), problems)
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
 
 
-def report(robot, samples, node, connected):
-    errors, warnings = [], []
+def report(robot, samples, node, connected, problems=()):
+    errors, warnings = list(problems), []
     now = time.monotonic()
     world = robot + '/map'
     state = samples[f'/{robot}/preview/waypoint_valid']
@@ -132,6 +154,9 @@ def report(robot, samples, node, connected):
         planning = '/preview/' in name
         if len(pubs) != 1:
             errors.append(f'{name} 发布端数量为 {len(pubs)}，应为 1')
+        if (name.endswith(('/path', '/path_map')) and state.invalid_since is not None
+                and sample.size and sample.last > state.invalid_since + .5 and now - sample.last < .5):
+            errors.append(f'{name} 航点撤销后仍发布非空路径')
         if name.endswith('/topology'):
             if sample.graph_error or not sample.count or now - sample.last > 2.5:
                 errors.append(sample.graph_error or '拓扑快照停更')
@@ -142,6 +167,12 @@ def report(robot, samples, node, connected):
                     warnings.append('拓扑保留上一帧，等待新关键帧')
                 elif not graph['candidates']:
                     warnings.append('无候选视点，检查近场碰撞和连通性')
+                if 'components' not in graph:
+                    warnings.append('旧版拓扑缺少视点诊断，请运行 ./build.sh tare')
+                elif graph['degree'] == 0 and len(graph['skeleton_nodes']) > 1:
+                    warnings.append('骨架锚点无边，检查关键位姿与辅助节点的连接')
+                if graph.get('origin_state') == 'blocked' and not graph['seed']:
+                    warnings.append('车辆视点碰撞，未找到可见空闲邻居作为搜索起点')
                 if not graph['anchor']:
                     warnings.append('当前位姿未映射到融合骨架')
                 if len(graph['connected']) < len(graph['skeleton_nodes']):
@@ -155,7 +186,7 @@ def report(robot, samples, node, connected):
         if not sample.count or now - sample.last > 2.5:
             if state.valid is False and name.endswith(('/way_point', '/path', '/path_map')):
                 continue
-            (warnings if planning else errors).append(f'{name} 无近期数据')
+            (warnings if planning and not name.endswith('/collision_cloud') else errors).append(f'{name} 无近期数据')
         if not sample.count:
             continue
         expected = None
@@ -173,6 +204,10 @@ def report(robot, samples, node, connected):
             errors.append('/Odometry 子坐标系应为 body')
         if sample.backwards or sample.stamps[-1] <= 0:
             warnings.append(f'{name} 时间戳回退或无效')
+        if name.endswith('/collision_cloud'):
+            if sample.size == 0:
+                warnings.append('本轮碰撞点云为空')
+            continue
         if planning and sample.size is not None and sample.size < 2:
             warnings.append(f'{name} 末帧未形成多点路径')
         if not planning and sample.size == 0:

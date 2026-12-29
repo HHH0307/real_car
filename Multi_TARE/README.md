@@ -11,7 +11,7 @@
 | fastlio_bridge | /Odometry、/cloud_registered | /robot_1/state_estimation、/robot_1/registered_scan |
 | multi_sensorScanGeneration | 同步后的位姿和世界系点云 | /robot_1/state_estimation_at_scan、/robot_1/sensor_scan |
 | multi_terrainAnalysis、multi_terrainAnalysisExt | 位姿、点云和近场地形 | /robot_1/terrain_map、/robot_1/terrain_map_ext |
-| multi_tare_planner_node | 扫描时位姿、注册点云和地形 | /robot_1/preview/global_path、local_path、way_point、waypoint_valid、topology（同一前缀） |
+| multi_tare_planner_node | 扫描时位姿、注册点云和地形 | /robot_1/preview/global_path、local_path、way_point、waypoint_valid、topology、collision_cloud（同一前缀） |
 | multi_localPlanner | 位姿、地形和预览航点 | /robot_1/preview/path_map（地图系）、/robot_1/preview/path（车体系） |
 
 桥接器按扫描结束时间精确配对。要求里程计为 camera_init → body，非空点云位于 camera_init。桥接器保留原始点坐标和时间戳，发布 camera_init → robot_1/map 的单位变换、map 到 sensor 的动态位姿，以及 sensor 到 vehicle 的单位变换。后者暂用 IMU 原点近似车辆参考点。缺帧、时间戳不一致或坐标系不符时不会输出该帧。回放需包含同一套 FAST-LIO2 输出，避免与实时定位同时发布。
@@ -45,3 +45,8 @@ source /opt/ros/humble/setup.bash
 - `keypose_nodes/edges` 和 `skeleton_nodes/edges` 分别对应关键位姿图和融合图。后者青色边表示图中存在连接，未必与车连通。`connected` 标记当前连通分量，`anchor` 标记当前关键位姿映射到的节点，编号在 text 字段中。映射缺失时不默认指向 0，原连通检查可退回最近节点。
 - `candidates` 是本轮候选视点，text 区分 fresh 和 no_scan。`covered`、`exploring` 仅标记曾进入邻域网格中的已覆盖和探索中单元中心，不代表真实可通行面积或全部未知区域。
 - `history` 是独立的断续线段集合，按路线点坐标变化归档，最多保留 8 条，永不参与求解和航点发布。RViz 可能保留停止发布前的最后画面，请结合诊断检查快照时间。
+
+
+### 视点诊断
+
+预览保留原来的碰撞阈值和连接策略。车辆号比较使用消息中的数字 ID，忽略自身网格更新，拒绝缺少字段、越界网格及非法状态。拓扑快照在同轮附带车辆视点、直接命中点、连通搜索种子、分级视点和航点判定结果。skeleton_edges 的 text 存放按索引去重的边对，格式为 `i,j;`，不依赖位置是否重叠。详见[近场排查](../README.md#近场碰撞与骨架排查)。

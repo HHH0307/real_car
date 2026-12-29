@@ -23,6 +23,7 @@ TOPICS = {
     'state_estimation_at_scan': Odometry, 'terrain_map': PointCloud2,
     'terrain_map_ext': PointCloud2, 'preview/way_point': PointStamped,
     'preview/topology': MarkerArray,
+    'preview/collision_cloud': PointCloud2,
     'preview/waypoint_valid': Bool, 'preview/global_path': Route, 'preview/local_path': Route, 'preview/path_map': Route,
 }
 
@@ -56,6 +57,9 @@ def run(node):
         seen[topic] += 1
         if topic == 'preview/topology':
             layers = {m.ns: m for m in msg.markers}
+            if layers['candidates'].text == 'fresh':
+                assert sum(len(layers[k].points) for k in ('blocked', 'separated', 'hidden', 'candidates')) == 2500
+                assert layers['origin_hits'].text
             assert all(m.header.frame_id == 'robot_2/map' for m in msg.markers)
             assert len(layers['skeleton_edges'].points) % 2 == 0
             if layers['anchor'].points and layers['connected'].points:

@@ -216,7 +216,7 @@ private:
   nav_msgs::msg::Path current_route_;
   std::set<int> observed_cells_;
   void ShareGraphChanges();
-  void PublishTopology(const nav_msgs::msg::Path& route, bool fresh);
+  void PublishTopology(const nav_msgs::msg::Path& route, bool fresh, const std::string& reason);
   void PublishPreview(const exploration_path_ns::ExplorationPath& global,
                       const exploration_path_ns::ExplorationPath& local, bool fresh = true);
   bool relocation_;

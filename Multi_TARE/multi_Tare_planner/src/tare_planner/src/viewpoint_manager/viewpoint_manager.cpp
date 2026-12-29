@@ -410,6 +410,8 @@ void ViewPointManager::GetVisualizationCloud(pcl::PointCloud<pcl::PointXYZI>::Pt
 void ViewPointManager::CheckViewPointCollisionWithCollisionGrid(
     const pcl::PointCloud<pcl::PointXYZI>::Ptr& collision_cloud)
 {
+  origin_hits_.clear();
+  const int origin_index = GetViewPointInd(robot_position_);
   for (int i = 0; i < viewpoints_.size(); i++)
   {
     if (ViewPointInCollision(i, true))
@@ -439,6 +441,13 @@ void ViewPointManager::CheckViewPointCollisionWithCollisionGrid(
           if ((z_diff >= 0 && z_diff <= vp_.kViewPointCollisionMarginZPlus) ||
               (z_diff < 0 && z_diff >= -vp_.kViewPointCollisionMarginZMinus))
           {
+            if (viewpoint_ind == origin_index) {
+              geometry_msgs::msg::Point hit;
+              hit.x = point.x;
+              hit.y = point.y;
+              hit.z = point.z;
+              origin_hits_.push_back(hit);
+            }
             SetViewPointCollision(viewpoint_ind, true);
             ResetViewPointCollisionFrameCount(viewpoint_ind);
           }
@@ -761,6 +770,7 @@ bool ViewPointManager::InRobotFOV(const Eigen::Vector3d& position)
 
 void ViewPointManager::CheckViewPointConnectivity()
 {
+  diagnostic_seed_ = -1;
   if (!initialized_)
     return;
   Eigen::Vector3i robot_sub = GetViewPointSub(robot_position_);
@@ -792,6 +802,7 @@ void ViewPointManager::CheckViewPointConnectivity()
     robot_ind = seed;
   }
   std::vector<bool> checked(vp_.kViewPointNumber, false);
+  diagnostic_seed_ = robot_ind;
   checked[robot_ind] = true;
   SetViewPointConnected(robot_ind, true);
   std::list<int> queue;
@@ -1216,10 +1227,13 @@ int ViewPointManager::GetViewPointCandidate()
   viewpoint_in_collision_cloud_->clear();
   candidate_indices_.clear();
 
+  strict_visibility_ = robot_cell_statu == grid_world_ns::CellStatus::COVERED_BY_OTHERS ||
+      robot_statu_ == grid_world_ns::RobotStatus::Request ||
+      robot_statu_ == grid_world_ns::RobotStatus::Far_planner || last_isglobal_tsp_;
   for (int i = 0; i < vp_.kViewPointNumber; i++)
   {
     SetViewPointCandidate(i, false);
-    if( robot_cell_statu== grid_world_ns::CellStatus::COVERED_BY_OTHERS ||robot_statu_==grid_world_ns::RobotStatus::Request ||robot_statu_==grid_world_ns::RobotStatus::Far_planner||last_isglobal_tsp_==true )
+    if (strict_visibility_)
     {
       //  保守     的获取候选点
          if (!ViewPointInCollision(i) &&ViewPointInCurrentFrameLineOfSight(i) && ViewPointConnected(i))  //  修改，必须在当前视线内，不在障碍物里，视点是连通的

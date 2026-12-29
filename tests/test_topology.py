@@ -38,3 +38,11 @@ class TopologyTests(unittest.TestCase):
         self.msg.markers.pop()
         with self.assertRaises(ValueError):
             snapshot(self.msg)
+
+    def test_identity_does_not_depend_on_xy(self):
+        from scripts.topology import components
+        self.assertEqual(components(6, [(1, 2), (2, 3), (4, 5)], 0),
+                         dict(components=3, isolated=1, largest=3, degree=0))
+        for edges in [[(0, 0)], [(1, 2), (1, 2)], [(0, 4)]]:
+            with self.assertRaises(ValueError):
+                components(3, edges, 0)

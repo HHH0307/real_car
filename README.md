@@ -92,19 +92,25 @@ LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./setup_hardware.py --vehicle car_1
 
 ### IMU 与底盘串口
 
-脚本写入 `/etc/udev/rules.d/70-real-car.rules`，只重新触发匹配的串口。匹配 USB 型号 `10c4:ea60`、`1a86:55d4` 或 `1a86:7523` 和设备序列号。串口所有者为运行脚本的用户，组为 `dialout`，权限为 `0660`，当前用户无需重新登录。不会修改其他用户组或运行原厂的宽权限脚本。
+脚本写入 `/etc/udev/rules.d/70-real-car.rules`，重新触发匹配的串口及本项目旧规则遗留的别名对应设备。匹配 USB 型号 `10c4:ea60`、`1a86:55d4` 或 `1a86:7523` 和设备序列号。串口所有者为运行脚本的用户，组为 `dialout`，权限为 `0660`，当前用户无需重新登录。不会修改其他用户组或运行原厂的宽权限脚本。
 
-| 设备 | 默认 USB 序列号 | 固定设备名 |
+| 设备 | car_1 USB 型号 / 序列号 | 固定设备名 |
 | --- | --- | --- |
-| N100 IMU | `0003` | `/dev/fdilink_ahrs` |
-| 轮趣底盘 | `0002` | `/dev/wheeltec_controller` |
+| N100 IMU | `1a86:55d4 / 0003` | `/dev/fdilink_ahrs` |
+| 轮趣底盘 | `10c4:ea60 / 0002` | `/dev/wheeltec_controller` |
 
-若预览显示其他序列号，核实设备后传入实际值。建议将实际值写入对应车辆 YAML。`IMU_SERIAL`、`CHASSIS_SERIAL`、`LIDAR_IFACE` 和 `LIDAR_HOST_IP` 环境变量只覆盖本次硬件配置，优先于 YAML，不会被保存。无序列号或序列号重复的转接器无法可靠区分，请勿按 `ttyUSB0`、`ttyUSB1` 的枚举顺序绑定。旧规则别名冲突时请先核对 `/etc/udev/rules.d/`。未接底盘时也会写入对应规则，之后接入即可生效。部署时 IMU 不可用会在编译前停止。
+**第二辆车先确认串口。** 在停止驱动、底盘断开控制的情况下，分别只接 IMU、只接底盘 USB 转接器，各运行一次 `./setup_hardware.py --list-serial`。该命令只枚举，不写规则。不要按 ttyUSB0、ttyACM0 的编号判断设备用途。car_2 曾仅出现 `10c4:ea60 / 0003`，尚未确认用途，默认模板不会把它绑定到任一设备。旧版生成的别名可能仍在系统中，拉取代码不会自动修改它。新版启动会核验型号、序列号及实际指向。
+
+将确认的 `usb_id` 和带引号的 `serial` 分别写入 `config/vehicles/car_2.yaml` 的 `imu`、`chassis`。两种型号可以有相同序列号，同型号同序列号的重复设备会被拒绝。无可靠序列号时请更换可区分的转接器。旧 YAML 缺少型号时使用上表默认值。IMU_SERIAL 和 CHASSIS_SERIAL 可临时覆盖序列号，启动核验时也要保持相同环境，建议永久配置使用 YAML。
 
 ```bash
-IMU_SERIAL=0003 CHASSIS_SERIAL=0002 ./setup_hardware.py
-ls -lL /dev/fdilink_ahrs /dev/wheeltec_controller
+./setup_hardware.py --vehicle car_2 --check --require-imu
+# 确认映射且所有旧驱动停止后再写入。已有项目规则会被更新。
+./setup_hardware.py --vehicle car_2 --require-imu
+ls -l /dev/fdilink_ahrs /dev/wheeltec_controller
 ```
+
+只接 IMU 时底盘别名可以不存在。用 `--require-imu` 时，IMU 身份未确认会在写入前停止。若旧别名冲突仍在，请检查其他 udev 规则并重新插拔设备。上述硬件配置不会记住车号，首次部署仍使用 `./install_deps.sh --deploy --vehicle car_2`。
 
 如需撤销，仅删除本脚本创建的 NetworkManager 连接和 `70-real-car.rules`，再运行 `sudo udevadm control --reload-rules` 并重新插拔串口。请先用 `nmcli connection show` 确认连接名，保留原有网络配置。
 
@@ -216,7 +222,7 @@ git pull --ff-only
 
 ### 看懂诊断结果
 
-`./check.sh` 默认同时采样 10 秒，可用 `./check.sh --duration 20` 延长。它列出 17 个话题的发布节点、实收频率、距末帧时间、坐标系和点数，检查 FAST-LIO2 同时间戳配对与 5 组 TF 连通性。与 `./start.sh --plan --check` 的离线文件检查不同，诊断需要运行中的节点。
+`./check.sh` 默认同时采样 10 秒，可用 `./check.sh --duration 20` 延长。它列出 19 个话题的发布节点、实收频率、距末帧时间、坐标系和点数，检查 FAST-LIO2 同时间戳配对与 5 组 TF 连通性。与 `./start.sh --plan --check` 的离线文件检查不同，诊断需要运行中的节点。
 
 - **异常**（退出码 1）包括发布端缺失或重复、传感器或定位等非规划话题超过 2.5 秒未更新、航点有效性状态停更、预期坐标系不符、没有可配对的定位与点云、TF 不通。请从最早异常的上游话题开始排查。
 - **提示**（单独出现时退出码 0）包括暂无多点路径、已有规划发布端但暂未更新、时间戳回退、配对率低于 90%、雷达与 IMU 末帧相差超过 200 ms，或发现 cmd_vel 发布端。末帧差包含传输延迟，不可直接当作标定补偿。发现速度发布端请先查明来源。诊断不能替代人工检查或急停。
@@ -228,7 +234,7 @@ git pull --ff-only
 ./record.sh --output /mnt/ssd/real_car_bags     # 指定已有挂载盘上的父目录
 ```
 
-默认持续录制，按 **Ctrl+C** 后等到显示“已保存”再停止定位或关机。默认目录为 `bags/car_车号_日期_时间_微秒/`，已加入 Git 忽略。录包只订阅原始 C16、IMU、转接点云、FAST-LIO2 里程计与配准点云、当前车的位姿、扫描、地形、航点、航点有效性、全局和局部路径、拓扑快照以及 /tf 和 /tf_static，共 20 个话题。点云占用较大，建议先短录。可用空间降至 2 GiB 时脚本请求停止，缓存写盘还需空间。结束时列出未录到的话题，空包或缺少 /Odometry、/cloud_registered 时返回非零。
+默认持续录制，按 **Ctrl+C** 后等到显示“已保存”再停止定位或关机。默认目录为 `bags/car_车号_日期_时间_微秒/`，已加入 Git 忽略。录包只订阅原始 C16、IMU、转接点云、FAST-LIO2 里程计与配准点云、当前车的位姿、扫描、地形、航点、航点有效性、全局和局部路径、拓扑快照、碰撞输入点云以及 /tf 和 /tf_static，共 21 个话题。点云占用较大，建议先短录。可用空间降至 2 GiB 时脚本请求停止，缓存写盘还需空间。结束时列出未录到的话题，空包或缺少 /Odometry、/cloud_registered 时返回非零。
 
 查看数据包或离线重算规划时，把下面的路径改成脚本打印的实际目录。先停掉实时驱动和原规划进程。在终端 1 运行 `./start.sh --plan-only --rviz`，等待节点就绪后，在终端 2 只回放两个 FAST-LIO2 输入，以免重复发布已有规划和 TF。
 
@@ -283,3 +289,24 @@ RViz 的 **Topology and dashed history** 订阅当前车辆的 `preview/topology
 同一段 192.65 秒的 car_1 数据在 x86 本机 1 倍速重算，得到 193 帧拓扑快照，其中 162 帧全局路线为空但融合图仍有边。70.48 秒到 71.43 秒，全局路线由有到无，骨架一直有 19 个节点和 14 条边。末帧 54 个节点、47 条边，锚点连通 28 个节点，候选视点为零。此时仍需检查视点筛选及图中分离区域。旧包没有拓扑话题，这些数字只代表重算结果。
 
 针对本次平面场景的重算文件，可运行 `python3 tests/topology_replay.py car1-topology.jsonl` 独立遍历每一帧的边，核查锚点连通分量、路线转空后的历史保留和多点路径输出。测试数据不随仓库分发。
+
+
+### 近场碰撞与骨架排查
+
+升级后停止旧节点，执行 `./build.sh tare`。用 `source /opt/ros/humble/setup.bash` 后执行 `/usr/bin/python3 tests/waypoint_timeout.py`。脚本等待参数服务实际响应，再开始 0.6 秒超时测试，无需提前启动。实车预览用 `./start.sh --plan --rviz`，另开终端运行 `./check.sh` 和 `./record.sh --duration 60`。不运行路径跟踪或底盘控制。
+
+- 检查局部规划器的 waitForGoal、goalTimeout 和撤销状态订阅。持续无效超过 0.5 秒后仍在发布新的非空避障路径，会报异常。该时间是诊断容差，未改变 2.5 秒航点保护。
+- `preview/collision_cloud` 是实际碰撞检测输入。RViz 的 Collision input 显示橙色点。Topology 的 origin 是车辆所在网格中心，origin_hits 是本轮直接触发该视点碰撞的点，seed 是连通搜索起点。若车辆视点碰撞且无可见空闲相邻起点，本轮可能没有候选。历史碰撞和边界也可能使视点被挡，直接命中数可以为零。
+- blocked、separated、hidden、candidates 分别表示碰撞、空闲但不连通、已连通但严格模式视线不通过、最终候选。四项互斥，空闲可见为额外统计。没有新关键帧时跳过统计。锚点度数表示与车辆锚点直接相邻的节点数，区别于局部视点搜索起点。连通分量、孤立节点和最大分量按融合图索引计算。
+- 旧包缺少分级诊断时只显示已有数据。新版 HTML 的“近场”按钮可放大查看车辆视点、种子及命中点。点云为地图平面投影，重叠不等于确实发生碰撞。
+
+在已经编译的工作站上对单个 SQLite 文件离线重算。先关闭其他预览并留空本机 ROS 域 187。只注入两路 FAST-LIO2 输出，重算文件需使用新文件名，所有输入会预载入内存。
+
+```bash
+source /opt/ros/humble/setup.bash
+db=/实际路径/录包名_0.db3
+/usr/bin/python3 tests/recompute_preview.py "$db" /tmp/diag.jsonl --robot robot_1
+./replay.sh "$db" --recomputed /tmp/diag.jsonl -o /tmp/compare.html
+```
+
+2026-12-29 car_1 静止包，本机重算 56 个周期，55 个有新关键帧，52 个直接命中车辆视点。15 个无候选周期都没有搜索起点，另有 34 个返航分支、6 个有效航点周期。车辆锚点始终无边。重算从空地图启动，原车录包在规划启动后开始，不能把两侧差异全部归因于改动。保持碰撞参数不变，在开阔位置重启并采集同样时长，对比命中点、搜索起点和锚点度数，再判断是否需要调整模型。

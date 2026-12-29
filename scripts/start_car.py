@@ -36,7 +36,7 @@ def plan(args):
     return commands
 
 
-def check(args, commands):
+def check(args, commands, cfg):
     launch = 'lslidar_cx_rviz_launch.py' if args.rviz and not args.plan else 'lslidar_cx_launch.py'
     lidar_launch = ROOT / 'lslidar_ws/install/lslidar_driver/share/lslidar_driver/launch' / launch
     files = [
@@ -89,7 +89,17 @@ def check(args, commands):
             errors.append(f'找不到命令 {tool}')
     if errors:
         raise SystemExit('\n'.join(errors) + '\n请检查环境并先运行 ./build.sh')
+    if ports:
+        from setup_hardware import usb_devices
+        devices = list(usb_devices())
     for port in ports:
+        role = 'imu' if port == '/dev/fdilink_ahrs' else 'chassis'
+        hardware = cfg[role]
+        model = hardware['usb_id']
+        serial = os.getenv(role.upper() + '_SERIAL', hardware['serial'])
+        matches = [tty for tty, pair, sn in devices if ':'.join(pair) == model and sn == serial]
+        if Path(port).exists() and matches != [Path(port).resolve().name]:
+            raise SystemExit(f'{port} 与 {model} / {serial} 不唯一匹配，停止启动。请核对 --list-serial 和车辆 YAML')
         if not Path(port).is_char_device() or not os.access(port, os.R_OK | os.W_OK):
             message = f'{port} 不可用，请检查设备、udev 和 dialout 权限'
             if not args.check:
@@ -181,7 +191,7 @@ def main():
             parser.error("当前规划器只支持 1 至 9 的车辆编号")
         print(f'仅规划预览 /{args.robot}/preview，禁止接入底盘控制。')
     commands = plan(args)
-    check(args, commands)
+    check(args, commands, cfg)
     if args.check:
         print('启动文件检查通过，未启动节点，未验证传感器数据。')
         return 0

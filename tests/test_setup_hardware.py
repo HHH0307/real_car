@@ -74,3 +74,15 @@ class HardwareTests(TestCase):
         self.assertIn('ipv4.never-default', first.args)
         profile = first.args[first.args.index('connection.uuid') + 1]
         self.assertEqual(last.args, ('nmcli', 'connection', 'delete', 'uuid', profile))
+
+    def test_car2_unverified_adapter_does_not_claim_imu(self):
+        rules, found = hw.serial_plan(self.ports, [('ttyUSB0', ('10c4', 'ea60'), '0003')], 1000)
+        self.assertEqual(found, {})
+        self.assertEqual(rules.count('SYMLINK+='), 2)
+        self.assertNotIn('10c4', next(line for line in rules.splitlines() if 'fdilink_ahrs' in line))
+
+    def test_same_serial_distinct_models(self):
+        devices = [('ttyACM0', ('1a86', '55d4'), '0003'), ('ttyUSB0', ('10c4', 'ea60'), '0003')]
+        models = dict(fdilink_ahrs='1a86:55d4', wheeltec_controller='10c4:ea60')
+        _, found = hw.serial_plan(dict.fromkeys(models, '0003'), devices, 1000, models)
+        self.assertEqual(found, dict(fdilink_ahrs='ttyACM0', wheeltec_controller='ttyUSB0'))

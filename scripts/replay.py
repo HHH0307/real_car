@@ -13,9 +13,9 @@ import numpy as np
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
-from .topology import snapshot
+from .topology import REASONS, snapshot
 
-OUTPUTS = ('global_path', 'local_path', 'path_map', 'way_point', 'waypoint_valid', 'topology')
+OUTPUTS = ('global_path', 'local_path', 'path_map', 'way_point', 'waypoint_valid', 'topology', 'collision_cloud')
 
 
 def xy(p):
@@ -28,14 +28,18 @@ def decode(key, msg):
         q = p.orientation
         yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1-2*(q.y*q.y + q.z*q.z))
         return xy(p.position) + [round(yaw, 5)]
-    if key == 'cloud_registered':
+    if key in ('cloud_registered', 'collision_cloud'):
+        if not msg.width or not msg.height:
+            return []
         fields = {f.name: f for f in msg.fields}
         if any(fields[k].datatype != 7 for k in 'xyz'):
             raise ValueError('需要 float32 XYZ 点云')
         x, y, z = [np.ndarray((msg.height, msg.width), dtype='>f4' if msg.is_bigendian else '<f4',
                               buffer=msg.data, offset=fields[k].offset,
                               strides=(msg.row_step, msg.point_step)) for k in 'xyz']
-        keep = (z >= -.06) & (z <= 1.65) & np.isfinite(x) & np.isfinite(y)
+        keep = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+        if key == 'cloud_registered':
+            keep &= (z >= -.06) & (z <= 1.65)
         return np.rint(np.stack((x[keep], y[keep]), axis=1)*40).astype(np.int32).ravel().tolist()
     if key == 'way_point':
         return xy(msg.point)
@@ -112,7 +116,7 @@ def main():
             parser.error('重算数据缺少拓扑快照')
     elif not data['topology']:
         print('旧包未记录拓扑，回放仅显示实际录到的图层')
-    meta = dict(robot=robot, end=end, compare=bool(args.recomputed))
+    meta = dict(robot=robot, end=end, compare=bool(args.recomputed), reasons=REASONS)
     page = Path(__file__).with_name('replay.html').read_text()
     page = page.replace('__META__', json.dumps(meta)).replace('__RAW__', pack(data)).replace('__NEW__', pack(second))
     args.output.write_text(page)

@@ -2,19 +2,20 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef3f6;color:#15354b;font:14px/1.5 system-ui,"Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1580px;margin:auto;padding:14px 2.5vw}header,.row,.bar,.legend{display:flex;gap:9px;align-items:center;flex-wrap:wrap}header,.row{justify-content:space-between}h1{font-size:21px;margin:0}small,details{font-size:12px;color:#5a7286}.tag{color:#8af4db;background:#13394b;font:bold 14px monospace;padding:8px 10px;border-radius:6px}button,select{font:inherit;color:inherit;background:white;border:1px solid #ccdae3;border-radius:6px;padding:5px 10px;cursor:pointer}button:hover,button.on{background:#d9f5ef;border-color:#32a69c}#play{background:#03786e;color:white;width:86px}.maps{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card,section{background:white;border-radius:13px;overflow:hidden;border:1px solid #d5e1e8}.head{padding:9px 14px}.head b{font-size:15px}.status{color:#067563;font-weight:600}.bad{color:#b64a28}canvas{width:100%;height:clamp(310px,44vh,680px);display:block;background:#0e2232;cursor:grab;touch-action:none}.legend{justify-content:center;margin:12px auto;font-size:13px;gap:6px 15px}label{display:flex;align-items:center;gap:3px;cursor:pointer}.nums{display:grid;grid-template-columns:repeat(4,1fr);text-align:center;padding:8px 0}.nums div+div{border-left:1px solid #e4ebef}.nums b{display:block;font-size:14px}.nums small{display:block}section{padding:12px 16px;margin-top:12px}.timeline{display:grid;grid-template-columns:68px 1fr;align-items:center;gap:4px;font-size:12px;margin-top:6px}.strip{height:13px;position:relative;background:#edf1f5;border-radius:3px;overflow:hidden;cursor:crosshair;margin:0 7px}.strip i,.strip em{position:absolute;top:0;bottom:0}.strip em{width:2px;background:#0a2435;z-index:2}#seek{margin:0;width:100%;accent-color:#007d73;cursor:ew-resize}#time{font:600 18px monospace}.key{margin-top:10px;gap:6px}.key button{font-size:12px}.tip{padding:8px 0 0;font-size:12px;color:#536e80}details{margin:10px 0}summary{cursor:pointer}.mini{font:12px monospace}.info{padding:6px 14px;color:#39566a;font-size:12px;background:#f7fafb}#fail{color:#b64a28}@media(max-width:800px){.maps{grid-template-columns:1fr}canvas{height:340px}.legend{gap:4px}.nums b{font-size:12px}.head b{font-size:13px}main{padding:9px}.nums small{font-size:10px}.bar{gap:5px}}
 </style>
-<main><header><div class="bar"><span class="tag">载入中</span><h1>拓扑骨架 · 规划回放</h1><small>FAST-LIO2 / Multi_TARE</small></div><div class="bar"><span id="pose" class="mini">正在加载…</span><button id="zoom">＋</button><button id="out">−</button><button id="follow">跟车</button><button id="home">全景</button></div></header>
+<main><header><div class="bar"><span class="tag">载入中</span><h1>拓扑骨架 · 规划回放</h1><small>FAST-LIO2 / Multi_TARE</small></div><div class="bar"><span id="pose" class="mini">正在加载…</span><button id="zoom">＋</button><button id="out">−</button><button id="follow">跟车</button><button id="near">近场</button><button id="home">全景</button></div></header>
 <div id="fail"></div><div class="legend" id="legend"></div>
+<div id="diag" style="background:#162e45;color:#def2ff;padding:10px 15px;border-radius:10px;margin-bottom:10px;line-height:1.7"></div>
 <div class="maps" id="maps"></div>
-<section><div class="row"><div class="bar"><button id="play">▶ 播放</button><button id="first">↺</button><button id="prev">−1 s</button><button id="next">+1 s</button><select id="speed" aria-label="倍速"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select><span id="time"></span><small>/ 03:12.65</small></div>
+<section><div class="row"><div class="bar"><button id="play">▶ 播放</button><button id="first">↺</button><button id="prev">−1 s</button><button id="next">+1 s</button><select id="speed" aria-label="倍速"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select><span id="time"></span><small id="total"></small></div>
 <div class="bar"><small>时间条</small><select id="track"><option value="local_path">局部覆盖</option><option value="global_path">全局路径</option><option value="way_point">探索航点</option><option value="path_map">局部避障</option></select><select id="mode"><option>累计建图</option><option>当前扫描</option><option>全程点云</option></select></div></div>
 <div class="timeline"><b id="sec"></b><input id="seek" aria-label="时间" type="range" min="0" max="1" step=".0001"><b>原始实车</b><div class="strip" id="strip0"></div><b>修改后</b><div class="strip" id="strip1"></div></div>
 <div class="row tip"><span style="color:#03786e">■ 多点 / 有目标　<span style="color:#758897">■ 空或单点 / 已撤销</span>　<span style="color:#c15124">■ 超过 2.5 秒未更新</span></span><span>空格播放或暂停　·　← → 逐帧　·　滚轮缩放　·　拖动平移</span></div>
 <div id="jumps" class="bar key"></div></section>
-<details><summary>回放方法与数据范围</summary>左图显示录包中的规划结果，右图叠加融合骨架。对照模式下右图使用相同里程计、点云在本机 1 倍速重算，按接收时间对齐，运行时序会影响结果。青色为锚点连通分量，橙色为其余节点和边（按平面坐标着色，跨层重叠时以三维图为准），红圈为锚点。虚线记录最近 8 条被替换的全局路线，仅供参考。紫色实线为当前求解结果，可能包含返航段，航点有效性另行显示。网格中心绿为覆盖，橙为探索中。点云高度 −0.06 至 1.65 m，XY 量化至 2.5 cm。全程点云包含未来帧。无拓扑记录时不会用轨迹补图。按空格播放，左右键逐帧。</details></main>
+<details><summary>回放方法与数据范围</summary>右图中白框是车辆视点，红白点为直接命中，绿色点为连通搜索种子。橙色碰撞输入显示全部高度的 XY 投影，白框内有投影不一定代表碰撞。空闲可见是并列统计，不与互斥筛选项相加。左图显示录包中的规划结果，右图叠加融合骨架。对照模式下右图使用相同里程计、点云在本机 1 倍速重算，按接收时间对齐，运行时序会影响结果。青色为锚点连通分量，橙色为其余节点和边（按平面坐标着色，跨层重叠时以三维图为准），红圈为锚点。虚线记录最近 8 条被替换的全局路线，仅供参考。紫色实线为当前求解结果，可能包含返航段，航点有效性另行显示。网格中心绿为覆盖，橙为探索中。点云高度 −0.06 至 1.65 m，XY 量化至 2.5 cm。全程点云包含未来帧。无拓扑记录时不会用轨迹补图。按空格播放，左右键逐帧。</details></main>
 <script type="application/octet-stream" id="raw">__RAW__</script><script type="application/octet-stream" id="new">__NEW__</script>
 <script>
 const meta=__META__;
-const $=id=>document.getElementById(id),end=meta.end,colors=['#bdd7e6','#52b6ff','#ff765b','#bc96ff','#ffd469','#2ee5ac','#29e1ca','#c8a9ff','#539dff','#ffa453','#f0cd44'],labels=['点云','车迹','探索目标','全局路径','局部覆盖','局部避障','融合骨架','历史虚线','关键位姿图','网格状态','候选视点'],on=labels.map((_,i)=>i<8),keys=['way_point','global_path','local_path','path_map'];
+const $=id=>document.getElementById(id),end=meta.end,colors=['#bdd7e6','#52b6ff','#ff765b','#bc96ff','#ffd469','#2ee5ac','#29e1ca','#c8a9ff','#539dff','#ffa453','#f0cd44','#ff994a','#ff535e','#91a9d0','#ed97ff','#5eeb89'],labels=['点云','车迹','探索目标','全局路径','局部覆盖','局部避障','融合骨架','历史虚线','关键位姿图','网格状态','候选视点','碰撞输入','碰撞视点','空闲断连','视线剔除','搜索种子与命中点'],on=labels.map((_,i)=>i<8||[10,11,15].includes(i)),keys=['way_point','global_path','local_path','path_map'];
 let A,B,t=Math.min(end*.6,105.3),playing=false,ref,raf,zoom=1,center=[0,-3],follow=false,last=-1,cache=document.createElement('canvas'),bg=cache.getContext('2d'),drag;
 const index=(a,x)=>{let l=0,h=a.length;while(l<h){let m=(l+h)>>1;if(a[m][0]<=x)l=m+1;else h=m}return l-1},fmt=x=>x.toFixed(2),at=(a,x=t)=>a[index(a,x)],clock=x=>new Date(Math.round(x*100)*10).toISOString().slice(14,22);
 async function unpack(id){let b=Uint8Array.from(atob($(id).textContent),c=>c.charCodeAt(0));return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()}
@@ -22,6 +23,7 @@ function setup(){
  if(!meta.compare)B=A;
  document.querySelector('.tag').textContent=meta.robot.toUpperCase();
  $('seek').max=end;
+ $('total').textContent='/ '+clock(end);
  const xs=A.Odometry.map(m=>m[1][0]),ys=A.Odometry.map(m=>m[1][1]);
  for(const [,graph] of B.topology){
    for(const [x,y] of graph.skeleton_nodes){xs.push(x);ys.push(y)}
@@ -31,7 +33,8 @@ function setup(){
  center=[(x0+x1)/2,(y0+y1)/2];
  const home=center, full=Math.min(1,16/(x1-x0+1),13/(y1-y0+1));
  zoom=full;
- $('track').value='global_path';
+ $('track').value='way_point';
+ $('near').onclick=()=>{follow=true;zoom=6;$('follow').classList.add('on');draw()};
  const row=document.querySelector('.timeline').querySelectorAll('b');
  row[1].textContent='原始记录';row[2].textContent=meta.compare?'离线重算':'骨架视图';
  for(let n=0;n<2;n++){
@@ -45,6 +48,9 @@ function setup(){
    const hit=a.find(([x,v],i)=>match(v,a[i-1]?.[1],x));
    if(hit)events.push([Math.min(end,hit[0]+.08),label]);
  }
+ event(B.topology,'首次原点命中',d=>d.origin_hits?.length);
+ event(B.topology,'无搜索起点',d=>d.fresh&&d.seed?.length===0);
+ event(B.topology,'候选恢复',(d,p)=>p?.fresh&&!p.candidates.length&&d.candidates.length);
  event(B.global_path,'全局路线出现',v=>v.length>1);
  event(B.global_path,'路线转空',(v,p)=>!v.length&&p?.length);
  event(B.topology,'骨架拓展',(v,p)=>p&&v.skeleton_nodes.length>p.skeleton_nodes.length);
@@ -91,7 +97,26 @@ function draw(){
  let step=s<14?5:s<22?2:1;g.strokeStyle='#223b4e';g.lineWidth=1;g.beginPath();for(let x=ox%(s*step);x<w;x+=s*step){g.moveTo(x,0);g.lineTo(x,h)}for(let y=oy%(s*step);y<h;y+=s*step){g.moveTo(0,y);g.lineTo(w,y)}g.stroke();
  if(on[0]&&i>=0){if(mode!==1){g.imageSmoothingEnabled=s<65;g.drawImage(cache,ox-25*s,oy-25*s,50*s,50*s)}else{let b=cloud[i][1];g.fillStyle='#bceaff';for(let j=0;j<b.length;j+=2)g.fillRect(ox+b[j]*s/40,oy-b[j+1]*s/40,2.6,2.6)}}
  if(pose&&on[1])path(A.Odometry.slice(0,index(A.Odometry,t)+1).map(x=>x[1]),colors[1],3);
+ const input=at(D.collision_cloud||[]),points=input&&t-input[0]<=2.5?input[1]:null;
+ if(n&&on[11]&&points){
+   g.fillStyle='#ff994abb';
+   for(let j=0;j<points.length;j+=2)g.fillRect(ox+points[j]*s/40-1,oy-points[j+1]*s/40-1,2.2,2.2)
+ }
  const frame=at(D.topology),d=frame?.[1],panel=$('graph'+n);
+ if(n){
+   let caption=meta.compare?'右图重算':'右图记录';
+   caption+='  ·  碰撞输入 '+(points?points.length/2+' 点':'无近期数据');
+   if(d?.components!==undefined){
+     caption+='  ·  分量 '+d.components+'  ·  孤立 '+d.isolated+'  ·  最大分量 '+d.largest+'  ·  锚点度数 '+d.degree;
+     if(t-frame[0]>2.5)caption+='  ·  快照停更';
+     else if(d.fresh){
+       caption+='  ·  '+(meta.reasons[d.reason]||'状态未知')+'\n';
+       caption+='视点筛选  '+(d.mode==='strict'?'严格视线':'常规')+'  ·  碰撞 '+d.blocked.length+'  ·  空闲断连 '+d.separated.length+'  ·  视线剔除 '+d.hidden.length+'  ·  候选 '+d.candidates.length+'  ·  空闲可见 '+d.visible;
+       caption+='  ·  车辆视点 '+({free:'空闲',blocked:'碰撞',outside:'越界'}[d.origin_state]||'未知')+'  ·  直接命中 '+d.origin_hits.length+'  ·  种子 '+d.seed.length
+     }else caption+='  ·  等待新关键帧'
+   }else caption+='  ·  无分级诊断快照';
+   $('diag').style.whiteSpace='pre-line';$('diag').textContent=caption
+ }
  panel.textContent=d?'':D.topology.length?'等待首帧拓扑':'未录制拓扑快照';
  if(d){
    const age=t-frame[0];
@@ -103,6 +128,10 @@ function draw(){
      g.lineWidth=width;g.strokeStyle=col;g.stroke()
    }
    if(n){
+     if(d.fresh&&age<=2.5&&d.blocked){
+       for(let [j,points] of [[12,d.blocked],[13,d.separated],[14,d.hidden]])
+         if(on[j])for(let p of points)dot(p,colors[j],1.6);
+     }
      if(on[9])for(let [points,col] of [[d.covered,'#64d889'],[d.exploring,colors[9]]])
        for(let p of points){let [x,y]=xy(p);g.strokeStyle=col;g.lineWidth=2;g.strokeRect(x-5,y-5,10,10)}
      if(on[10])for(let p of d.candidates)dot(p,colors[10],1.45);
@@ -119,6 +148,11 @@ function draw(){
        for(let p of d.skeleton_nodes)dot(p,'#ff9952',3.4);
        for(let p of d.connected)dot(p,colors[6],3.5);
        for(let p of d.anchor){g.beginPath();g.arc(...xy(p),9,0,7);g.strokeStyle='#ff674c';g.lineWidth=2;g.stroke()}
+     }
+     if(on[15]&&d.fresh&&age<=2.5&&d.seed){
+       for(let p of d.seed)dot(p,colors[15],5);
+       for(let p of d.origin){let [x,y]=xy(p);g.strokeStyle='#fff';g.lineWidth=1.5;g.strokeRect(x-6,y-6,12,12)}
+       for(let p of d.origin_hits){dot(p,'white',5);dot(p,'#ff2438',3.6)}
      }
      if(on[7])edges(d.history,colors[7],2.4);
    }

@@ -42,6 +42,17 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /ROBOT_NAME/preview/waypoint_marker
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Collision input
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/collision_cloud
+        Reliability Policy: Best Effort
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: FlatColor
+      Color: 255; 151; 85
+      Decay Time: 0
     - Class: rviz_default_plugins/MarkerArray
       Name: Topology and dashed history
       Enabled: true
@@ -55,7 +66,13 @@ Visualization Manager:
         skeleton_edges: true
         connected: true
         anchor: true
-        candidates: false
+        candidates: true
+        blocked: false
+        separated: false
+        hidden: false
+        origin: true
+        origin_hits: true
+        seed: true
         covered: false
         exploring: false
         history: true

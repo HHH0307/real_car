@@ -28,22 +28,32 @@ def apply(*cmd, text=None):
     subprocess.run(['sudo', *cmd], input=text, text=True, check=True)
 
 
-def serial_plan(serials, devices, uid):
-    if len(set(serials.values())) != len(serials):
-        raise ValueError('IMU 和底盘不能使用同一序列号')
+def serial_plan(serials, devices, uid, models=None):
+    if models is None:
+        if len(set(serials.values())) != len(serials):
+            raise ValueError('未指定型号时不可复用序列号')
+        models = {'fdilink_ahrs': '1a86:55d4', 'wheeltec_controller': '10c4:ea60'}
+    if len({(models[k], v) for k, v in serials.items()}) != len(serials):
+        raise ValueError('IMU 和底盘的型号与序列号组合重复')
     lines = [MARKER]
     found = {}
     for alias, serial in serials.items():
         if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,128}', serial):
             raise ValueError(f'{alias} 的 USB 序列号无效')
-        matches = [name for name, pair, sn in devices if pair in USB_IDS and sn == serial]
+        expected = tuple(models[alias].split(':'))
+        if expected not in USB_IDS:
+            raise ValueError(f'不支持的型号 {models[alias]}')
+        matches = [name for name, pair, sn in devices if pair == expected and sn == serial]
+        for name, pair, sn in devices:
+            if sn == serial and pair != expected:
+                print(f'{name} 同序列号但型号不符，不能绑定到 {alias}，要求 {models[alias]}')
         if len(matches) > 1:
             raise ValueError(f'{alias} 序列号 {serial} 匹配多个设备 {matches}，请先排除冲突')
         if matches:
             found[alias] = matches[0]
         print(f'/dev/{alias} ← {serial}，{matches[0] if matches else "未连接或未识别"}')
-        for vendor, product in USB_IDS:
-            lines.append(
+        vendor, product = expected
+        lines.append(
                 f'SUBSYSTEM=="tty", KERNEL=="{TTY}", ATTRS{{idVendor}}=="{vendor}", '
                 f'ATTRS{{idProduct}}=="{product}", ATTRS{{serial}}=="{serial}", '
                 f'OWNER:="{uid}", GROUP:="dialout", MODE:="0660", SYMLINK+="{alias}"')
@@ -62,10 +72,13 @@ def usb_devices():
                 break
 
 
-def configure_serial(rules, found):
+def configure_serial(rules, found, stale=()):
     if not RULES.exists() or RULES.read_text() != rules:
         apply('install', '-m', '0644', '/dev/stdin', str(RULES), text=rules)
     apply('udevadm', 'control', '--reload-rules')
+    for tty in stale:
+        apply('udevadm', 'trigger', '--settle', '--action=change', '--subsystem-match=tty',
+              '--sysname-match=' + tty)
     for alias, tty in found.items():
         apply('udevadm', 'trigger', '--settle', '--action=change', '--subsystem-match=tty',
               '--sysname-match=' + tty)
@@ -161,7 +174,13 @@ def main():
     parser.add_argument('--check', action='store_true', help='只预览配置，不写入系统')
     parser.add_argument('--require-imu', action='store_true', help='部署时要求 IMU 已连接')
     parser.add_argument('--vehicle', help='车辆编号，例如 2 或 car_2')
+    parser.add_argument('--list-serial', action='store_true', help='只枚举 USB 串口，不配置设备')
     args = parser.parse_args()
+    devices = list(usb_devices())
+    for tty, pair, serial in devices:
+        print(f'{tty} {":".join(pair)} 序列号 {serial or "无"}')
+    if args.list_serial:
+        return
     cfg = select(args.vehicle)
     describe(cfg)
     lidar = cfg['lidar']
@@ -169,18 +188,21 @@ def main():
         raise ValueError('请用普通用户运行，脚本按需使用 sudo')
     serials = {'fdilink_ahrs': os.getenv('IMU_SERIAL', cfg['imu']['serial']),
                'wheeltec_controller': os.getenv('CHASSIS_SERIAL', cfg['chassis']['serial'])}
-    devices = list(usb_devices())
-    for tty, pair, serial in devices:
-        print(f'{tty} {":".join(pair)} 序列号 {serial or "无"}')
-    rules, found = serial_plan(serials, devices, os.getuid())
+    models = {'fdilink_ahrs': cfg['imu']['usb_id'], 'wheeltec_controller': cfg['chassis']['usb_id']}
+    rules, found = serial_plan(serials, devices, os.getuid(), models)
     if args.require_imu and 'fdilink_ahrs' not in found:
         raise ValueError('未识别到 IMU，请检查接线和 IMU_SERIAL，或用 --build 仅编译')
     if RULES.is_symlink() or (RULES.exists() and not RULES.read_text().startswith(MARKER + '\n')):
         raise ValueError(f'{RULES} 不是本脚本生成的文件，拒绝覆盖')
+    # Re-trigger stale aliases only for rules managed by this script.
+    stale = set()
     for alias in serials:
         path = Path('/dev') / alias
         if path.exists() and path.resolve().name != found.get(alias):
-            raise ValueError(f'{path} 已指向其他设备，请检查旧规则和序列号')
+            if not RULES.exists() or not path.is_symlink() or path.resolve().name not in {x[0] for x in devices}:
+                raise ValueError(f'{path} 已指向其他设备，请检查旧规则和序列号')
+            stale.add(path.resolve().name)
+            print(f'注意：{path} 旧绑定不匹配，更新规则后将重新核验')
     sensor = IPv4Address(lidar['device_ip'])
     iface = os.getenv('LIDAR_IFACE', lidar['interface'])
     host = os.getenv('LIDAR_HOST_IP', lidar['host_ip'])
@@ -196,7 +218,11 @@ def main():
         return
     if create:
         configure_network(iface, addr)
-    configure_serial(rules, found)
+    configure_serial(rules, found, stale)
+    for alias in serials:
+        path = Path('/dev') / alias
+        if path.exists() and path.resolve().name != found.get(alias):
+            raise ValueError(f'{path} 仍有冲突，请检查其他 udev 规则并重新插拔')
     print('硬件配置完成。未连接的串口将在插入匹配设备后应用规则。')
 
 

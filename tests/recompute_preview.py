@@ -22,7 +22,7 @@ from geometry_msgs.msg import PointStamped
 from visualization_msgs.msg import MarkerArray
 from scripts.replay import decode
 
-TYPES = dict(topology=MarkerArray, collision_cloud=PointCloud2, global_path=Route,
+TYPES = dict(topology=MarkerArray, graph_audit=MarkerArray, collision_cloud=PointCloud2, global_path=Route,
              local_path=Route, path_map=Route, way_point=PointStamped, waypoint_valid=Bool)
 
 
@@ -76,7 +76,7 @@ def run(node, args, stream):
         spin(start + (last - first)*1e-9 + .1)
         assert not any(t.endswith('/cmd_vel') for t, _ in node.get_topic_names_and_types())
         print('输入', len(rows), '输出', counts)
-        assert counts['topology'] and counts['collision_cloud'] and counts['waypoint_valid']
+        assert counts['graph_audit'] and counts['topology'] and counts['collision_cloud'] and counts['waypoint_valid']
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGINT)

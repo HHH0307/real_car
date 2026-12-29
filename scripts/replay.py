@@ -13,9 +13,9 @@ import numpy as np
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
-from .topology import REASONS, snapshot
+from .topology import REASONS, snapshot, audit, CAUSES, reversals
 
-OUTPUTS = ('global_path', 'local_path', 'path_map', 'way_point', 'waypoint_valid', 'topology', 'collision_cloud')
+OUTPUTS = ('global_path', 'local_path', 'path_map', 'way_point', 'waypoint_valid', 'topology', 'graph_audit', 'collision_cloud')
 
 
 def xy(p):
@@ -45,6 +45,8 @@ def decode(key, msg):
         return xy(msg.point)
     if key == 'waypoint_valid':
         return msg.data
+    if key == 'graph_audit':
+        return audit(msg)
     if key == 'topology':
         return snapshot(msg)
     return [xy(p.pose.position) for p in msg.poses]
@@ -116,7 +118,10 @@ def main():
             parser.error('重算数据缺少拓扑快照')
     elif not data['topology']:
         print('旧包未记录拓扑，回放仅显示实际录到的图层')
-    meta = dict(robot=robot, end=end, compare=bool(args.recomputed), reasons=REASONS)
+    for source in (data, second):
+        for _, frame in source['graph_audit']:
+            frame.update(reversals(frame))
+    meta = dict(robot=robot, end=end, compare=bool(args.recomputed), reasons=REASONS, causes=CAUSES)
     page = Path(__file__).with_name('replay.html').read_text()
     page = page.replace('__META__', json.dumps(meta)).replace('__RAW__', pack(data)).replace('__NEW__', pack(second))
     args.output.write_text(page)

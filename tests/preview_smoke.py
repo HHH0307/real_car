@@ -22,7 +22,7 @@ TOPICS = {
     'state_estimation': Odometry, 'registered_scan': PointCloud2,
     'state_estimation_at_scan': Odometry, 'terrain_map': PointCloud2,
     'terrain_map_ext': PointCloud2, 'preview/way_point': PointStamped,
-    'preview/topology': MarkerArray,
+    'preview/topology': MarkerArray, 'preview/graph_audit': MarkerArray,
     'preview/collision_cloud': PointCloud2,
     'preview/waypoint_valid': Bool, 'preview/global_path': Route, 'preview/local_path': Route, 'preview/path_map': Route,
 }
@@ -96,7 +96,7 @@ def run(node):
         assert not any('cmd_vel' in t for t, _ in node.get_topic_names_and_types())
         # A fully observed plane can legitimately have no remaining gain.
         assert all(seen[t] for t in TOPICS if t not in ('preview/way_point', 'preview/path_map'))
-        assert min(seen['preview/' + k] for k in ('waypoint_valid', 'global_path', 'local_path', 'topology')) >= 12
+        assert min(seen['preview/' + k] for k in ('waypoint_valid', 'global_path', 'local_path', 'topology', 'graph_audit')) >= 12
         assert seen['anchored']
         if seen['valid_goals']:
             assert seen['preview/way_point'] and paths['preview/path_map']

@@ -113,6 +113,12 @@ public:
   void UpdataOnceMergerGraphEdge(tare_planner::msg::MergerGraphEdge& shared_merger_graph_edge ,
                                                                             const std::vector<std::pair<int,int>>& add_edge,
                                                                             const std::vector<std::pair<int,int>>& delete_edge);
+  int MappedIndex(int robot, int local) const {
+    auto table = robot_keyposeind_mergerind_.find(robot);
+    if (table == robot_keyposeind_mergerind_.end()) return -1;
+    auto item = table->second.find(local);
+    return item == table->second.end() ? -1 : item->second;
+  }
   int CurrentAnchor() const { return current_mergerpose_id_; }
   void UpdataOnceMergerGraphEdgeFromOthers(tare_planner::msg::MergerGraphEdge& MergerGraphEdge_Once_sub);
 

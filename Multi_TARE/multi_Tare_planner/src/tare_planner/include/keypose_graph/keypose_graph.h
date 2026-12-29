@@ -125,6 +125,15 @@ public:
   void AddNode(const geometry_msgs::msg::Point& position, int node_ind, int keypose_id, bool is_keypose);
   void AddNode(const geometry_msgs::msg::Point& position, int node_ind, int keypose_id, bool is_keypose, int robot_id);  // 重载
   void AddNodeAndEdge(const geometry_msgs::msg::Point& position, int node_ind, int keypose_id, bool is_keypose, int connected_node_ind, double connected_node_dist);
+  // Preview-only mutation log. Never used for graph decisions.
+  struct EdgeEvent { int a, b; bool added; const char* reason; };
+  std::vector<EdgeEvent> audit_events;
+  const char* audit_source = nullptr;
+  void ObserveEdge(int a, int b, bool added, const char* reason = nullptr) {
+    if (audit_source && a != b)
+      audit_events.push_back({std::min(a,b), std::max(a,b), added, reason ? reason : audit_source});
+  }
+
   void AddEdge(int from_node_ind, int to_node_ind, double dist);
   bool HasNode(const Eigen::Vector3d& position);
   bool InBound(int index)
@@ -235,6 +244,7 @@ public:
     // 从node_1中删除node_2
     for (size_t j = 0; j < graph_[node_1].size(); j++) {
       if (graph_[node_1][j] == node_2) {
+        ObserveEdge(node_1, node_2, false);
         graph_[node_1].erase(graph_[node_1].begin() + j);
         dist_[node_1].erase(dist_[node_1].begin() + j);
         j--;

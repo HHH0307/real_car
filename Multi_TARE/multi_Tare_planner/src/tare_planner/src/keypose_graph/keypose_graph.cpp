@@ -140,6 +140,7 @@ void KeyposeGraph::AddEdge(int from_node_ind, int to_node_ind, double dist)
   MY_ASSERT(from_node_ind >= 0 && from_node_ind < graph_.size() && from_node_ind < dist_.size());
   MY_ASSERT(to_node_ind >= 0 && to_node_ind < graph_.size() && to_node_ind < dist_.size());
 
+  ObserveEdge(from_node_ind, to_node_ind, true);
   graph_[from_node_ind].push_back(to_node_ind);
   graph_[to_node_ind].push_back(from_node_ind);
 
@@ -292,6 +293,7 @@ void KeyposeGraph::AddPath(const nav_msgs::msg::Path& path)
           geometry_msgs::msg::Point prev_node_position = nodes_[prev_node_index].position_;
           double dist_to_prev = misc_utils_ns::PointXYZDist<geometry_msgs::msg::Point, geometry_msgs::msg::Point>(
               prev_node_position, path.poses[i].pose.position);
+          ObserveEdge(prev_node_index, cur_node_index, true, "path");
           graph_[prev_node_index].push_back(cur_node_index);
           graph_[cur_node_index].push_back(prev_node_index);
 
@@ -468,6 +470,7 @@ void KeyposeGraph::CheckLocalCollision(const geometry_msgs::msg::Point& robot_po
           {
             if (graph_[neighbor_ind][k] == i)
             {
+              ObserveEdge(i, neighbor_ind, false, "node");
               graph_[neighbor_ind].erase(graph_[neighbor_ind].begin() + k);
               dist_[neighbor_ind].erase(dist_[neighbor_ind].begin() + k);
               k--;
@@ -519,6 +522,7 @@ void KeyposeGraph::CheckLocalCollision(const geometry_msgs::msg::Point& robot_po
                   if (graph_[neighbor_ind][k] == i)
                   {
                     collision_edge_count++;
+                    ObserveEdge(i, neighbor_ind, false, "segment");
                     graph_[neighbor_ind].erase(graph_[neighbor_ind].begin() + k);
                     dist_[neighbor_ind].erase(dist_[neighbor_ind].begin() + k);
                     k--;
@@ -602,6 +606,7 @@ void KeyposeGraph::CheckLocalCollisionMergerGraph(
           {
             if (graph_[neighbor_ind][k] == i)
             {
+              ObserveEdge(i, neighbor_ind, false, "node");
               graph_[neighbor_ind].erase(graph_[neighbor_ind].begin() + k);
               dist_[neighbor_ind].erase(dist_[neighbor_ind].begin() + k);
               k--;  // 调整索引
@@ -668,6 +673,7 @@ void KeyposeGraph::CheckLocalCollisionMergerGraph(
                   if (graph_[neighbor_ind][k] == i)
                   {
                     collision_edge_count++;
+                    ObserveEdge(i, neighbor_ind, false, "segment");
                     graph_[neighbor_ind].erase(graph_[neighbor_ind].begin() + k);
                     dist_[neighbor_ind].erase(dist_[neighbor_ind].begin() + k);
                     k--;  // 调整索引

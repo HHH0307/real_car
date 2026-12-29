@@ -46,6 +46,7 @@ def snapshot(msg):
     for k in ('keypose_edges', 'skeleton_edges', 'history'):
         if len(data[k]) % 2:
             raise ValueError('拓扑边端点数量异常')
+    data['stamp'] = [header.stamp.sec, header.stamp.nanosec] if hasattr(header, 'stamp') else None
     data['anchor_id'] = int(layers['anchor'].text)
     data['fresh'] = layers['candidates'].text == 'fresh'
     if 'origin' in layers:
@@ -77,3 +78,74 @@ def describe_graph(d):
             f"连通 {len(d['connected'])}/{n}，锚点 {d['anchor_id']}，"
             f"候选视点 {len(d['candidates'])}，覆盖/探索中 {len(d['covered'])}/{len(d['exploring'])}"
             + extra + ('' if d['fresh'] else '，等待新关键帧'))
+
+
+CAUSES = dict(pose='关键位姿连接', grid='网格连接', path='路径补边', sync='共享图同步',
+              remote='其他车辆更新', bridge='跨车连边', node='节点碰撞', segment='边采样碰撞')
+FIELDS = 'local local_degree mapped anchor degree poses missing collapsed common key_count fusion_count'.split()
+EVENTS = ('key_added', 'key_removed', 'fusion_added', 'fusion_removed')
+
+
+def audit(msg):
+    layers = {m.ns: m for m in msg.markers}
+    if set(layers) != set(EVENTS + ('key_only', 'fusion_only', 'audit_anchor')) or len(msg.markers) != 7:
+        raise ValueError('骨架诊断图层缺失或重复')
+    header = layers['audit_anchor'].header
+    if any(m.header != header for m in msg.markers):
+        raise ValueError('骨架诊断时间或坐标不一致')
+    values = layers['audit_anchor'].text.rstrip(',').split(',')
+    if len(values) != len(FIELDS):
+        raise ValueError('锚点字段数量错误')
+    d = dict(zip(FIELDS, map(int, values)))
+    d['stamp'] = [header.stamp.sec, header.stamp.nanosec]
+    for name, m in layers.items():
+        if name == 'audit_anchor':
+            continue
+        rows = [r.split(',') for r in m.text.split(';') if r]
+        if len(rows)*2 != len(m.points):
+            raise ValueError('骨架诊断端点数量错误')
+        d[name] = []
+        for i, row in enumerate(rows):
+            if name in EVENTS:
+                seq, a, b, reason = row
+                if reason not in CAUSES:
+                    raise ValueError('未知骨架变更原因')
+                record = [int(seq), int(a), int(b), reason]
+            else:
+                a, b = row
+                record = [int(a), int(b)]
+            if not 0 <= int(a) < int(b):
+                raise ValueError('骨架诊断边编号错误')
+            record.extend([[round(p.x, 4), round(p.y, 4)] for p in m.points[2*i:2*i+2]])
+            d[name].append(record)
+    if (d['fusion_count'] != d['common'] + len(d['fusion_only']) or
+            d['key_count'] < d['common'] + len(d['key_only']) + d['missing'] + d['collapsed']):
+        raise ValueError('双图边数不一致')
+    return d
+
+
+def describe_audit(d):
+    return (f"关键位姿 {d['poses']} 个，当前 #{d['local']} 度 {d['local_degree']} → #{d['mapped']}，"
+            f"融合锚点 #{d['anchor']} 度 {d['degree']}，共同/仅关键/仅融合 "
+            f"{d['common']}/{len(d['key_only'])}/{len(d['fusion_only'])}，"
+            f"未映射/折叠 {d['missing']}/{d['collapsed']}")
+
+
+def reversals(d):
+    """Count unique pairs per direction and graph within one snapshot."""
+    result = {}
+    for kind in ('key', 'fusion'):
+        last = {}
+        changes = {'readded': set(), 'retracted': set()}
+        ops = sorted((seq, (u, v), action)
+                     for action in ('added', 'removed')
+                     for seq, u, v, *_ in d[kind + '_' + action])
+        for i, (seq, pair, action) in enumerate(ops):
+            if seq != i:
+                raise ValueError('骨架事件序号不连续')
+            if last.get(pair, action) != action:
+                changes['readded' if action == 'added' else 'retracted'].add(pair)
+            last[pair] = action
+        for name, pairs in changes.items():
+            result[kind + '_' + name] = len(pairs)
+    return result

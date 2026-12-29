@@ -46,3 +46,33 @@ class TopologyTests(unittest.TestCase):
         for edges in [[(0, 0)], [(1, 2), (1, 2)], [(0, 4)]]:
             with self.assertRaises(ValueError):
                 components(3, edges, 0)
+
+    def test_audit_same_cycle_and_malformed(self):
+        from scripts.topology import audit, EVENTS
+        self.assertEqual(topics('robot_3')['/robot_3/preview/graph_audit'], 'MarkerArray')
+        layers = {k: Obj(ns=k, points=[], text='', header=self.msg.markers[0].header)
+                  for k in EVENTS + ('key_only', 'fusion_only', 'audit_anchor')}
+        layers['audit_anchor'].text = '0,0,3,3,0,1,0,0,0,1,0,'
+        for k, text in [('fusion_added', '0,1,2,sync;'), ('fusion_removed', '1,1,2,node;'),
+                        ('key_only', '1,2;')]:
+            layers[k].text = text
+            layers[k].points = [Obj(x=1, y=2), Obj(x=1, y=3)]
+        msg = Obj(markers=list(layers.values()))
+        sample = Sample()
+        sample.receive(msg)
+        self.assertEqual(sample.audit['mapped'], 3)
+        self.assertIn('融合-节点碰撞 1', sample.summary(sample.last))
+        self.assertEqual(sample.isolated_frames, 1)
+        layers['key_only'].points.pop()
+        with self.assertRaises(ValueError):
+            audit(msg)
+
+    def test_repeated_deletes_count_once_per_edge(self):
+        from scripts.topology import reversals
+        d = dict(key_removed=[[0, 1, 2]], key_added=[[1, 1, 2]],
+                 fusion_added=[[0, 3, 4]], fusion_removed=[[1, 3, 4], [2, 3, 4]])
+        self.assertEqual(reversals(d), dict(key_readded=1, key_retracted=0,
+                                            fusion_readded=0, fusion_retracted=1))
+        d['key_added'][0][0] = 3
+        with self.assertRaises(ValueError):
+            reversals(d)

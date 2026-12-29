@@ -54,6 +54,20 @@ Visualization Manager:
       Color: 255; 151; 85
       Decay Time: 0
     - Class: rviz_default_plugins/MarkerArray
+      Name: Graph audit
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/graph_audit
+        Reliability Policy: Reliable
+      Namespaces:
+        audit_anchor: true
+        key_only: true
+        fusion_only: true
+        fusion_added: true
+        fusion_removed: true
+        key_added: false
+        key_removed: false
+    - Class: rviz_default_plugins/MarkerArray
       Name: Topology and dashed history
       Enabled: true
       Topic:

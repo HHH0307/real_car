@@ -211,7 +211,7 @@ private:
   double marker_timeout_ = 2.5;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr preview_marker_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr validity_pub_;
-  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr topology_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr topology_pub_, audit_pub_;
   std::deque<nav_msgs::msg::Path> previous_routes_;
   nav_msgs::msg::Path current_route_;
   std::set<int> observed_cells_;

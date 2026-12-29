@@ -10,15 +10,23 @@
 <div class="bar"><small>时间条</small><select id="track"><option value="local_path">局部覆盖</option><option value="global_path">全局路径</option><option value="way_point">探索航点</option><option value="path_map">局部避障</option></select><select id="mode"><option>累计建图</option><option>当前扫描</option><option>全程点云</option></select></div></div>
 <div class="timeline"><b id="sec"></b><input id="seek" aria-label="时间" type="range" min="0" max="1" step=".0001"><b>原始实车</b><div class="strip" id="strip0"></div><b>修改后</b><div class="strip" id="strip1"></div></div>
 <div class="row tip"><span style="color:#03786e">■ 多点 / 有目标　<span style="color:#758897">■ 空或单点 / 已撤销</span>　<span style="color:#c15124">■ 超过 2.5 秒未更新</span></span><span>空格播放或暂停　·　← → 逐帧　·　滚轮缩放　·　拖动平移</span></div>
+<div class="bar" id="changes"><b>骨架事件</b><select id="mutation" style="max-width:85%" aria-label="跳至骨架事件"><option value="">选择时间、图和原因</option></select></div>
 <div id="jumps" class="bar key"></div></section>
 <details><summary>回放方法与数据范围</summary>右图中白框是车辆视点，红白点为直接命中，绿色点为连通搜索种子。橙色碰撞输入显示全部高度的 XY 投影，白框内有投影不一定代表碰撞。空闲可见是并列统计，不与互斥筛选项相加。左图显示录包中的规划结果，右图叠加融合骨架。对照模式下右图使用相同里程计、点云在本机 1 倍速重算，按接收时间对齐，运行时序会影响结果。青色为锚点连通分量，橙色为其余节点和边（按平面坐标着色，跨层重叠时以三维图为准），红圈为锚点。虚线记录最近 8 条被替换的全局路线，仅供参考。紫色实线为当前求解结果，可能包含返航段，航点有效性另行显示。网格中心绿为覆盖，橙为探索中。点云高度 −0.06 至 1.65 m，XY 量化至 2.5 cm。全程点云包含未来帧。无拓扑记录时不会用轨迹补图。按空格播放，左右键逐帧。</details></main>
 <script type="application/octet-stream" id="raw">__RAW__</script><script type="application/octet-stream" id="new">__NEW__</script>
 <script>
 const meta=__META__;
-const $=id=>document.getElementById(id),end=meta.end,colors=['#bdd7e6','#52b6ff','#ff765b','#bc96ff','#ffd469','#2ee5ac','#29e1ca','#c8a9ff','#539dff','#ffa453','#f0cd44','#ff994a','#ff535e','#91a9d0','#ed97ff','#5eeb89'],labels=['点云','车迹','探索目标','全局路径','局部覆盖','局部避障','融合骨架','历史虚线','关键位姿图','网格状态','候选视点','碰撞输入','碰撞视点','空闲断连','视线剔除','搜索种子与命中点'],on=labels.map((_,i)=>i<8||[10,11,15].includes(i)),keys=['way_point','global_path','local_path','path_map'];
+const $=id=>document.getElementById(id),end=meta.end,colors=['#bdd7e6','#52b6ff','#ff765b','#bc96ff','#ffd469','#2ee5ac','#29e1ca','#c8a9ff','#539dff','#ffa453','#f0cd44','#ff994a','#ff535e','#91a9d0','#ed97ff','#5eeb89','#ffc035','#dc79ff','#53ff89','#ff4559'],labels=['点云','车迹','探索目标','全局路径','局部覆盖','局部避障','融合骨架','历史虚线','关键位姿图','网格状态','候选视点','碰撞输入','碰撞视点','空闲断连','视线剔除','搜索种子与命中点','仅关键图','仅融合图','融合加边','融合删边'],on=labels.map((_,i)=>i<8||[10,11,15,16,17,18,19].includes(i)),keys=['way_point','global_path','local_path','path_map'];
 let A,B,t=Math.min(end*.6,105.3),playing=false,ref,raf,zoom=1,center=[0,-3],follow=false,last=-1,cache=document.createElement('canvas'),bg=cache.getContext('2d'),drag;
 const index=(a,x)=>{let l=0,h=a.length;while(l<h){let m=(l+h)>>1;if(a[m][0]<=x)l=m+1;else h=m}return l-1},fmt=x=>x.toFixed(2),at=(a,x=t)=>a[index(a,x)],clock=x=>new Date(Math.round(x*100)*10).toISOString().slice(14,22);
 async function unpack(id){let b=Uint8Array.from(atob($(id).textContent),c=>c.charCodeAt(0));return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).json()}
+const mutations=['key_added','key_removed','fusion_added','fusion_removed'];
+let selectedEdge;
+function operations(a){
+ return ['关键','融合'].flatMap((name,i)=>mutations.slice(2*i,2*i+2).flatMap((k,j)=>
+   a[k].map(([seq,u,v,c,p,q])=>({seq,label:name+(j?' − ':' + ')+u+'↔'+v+' · '+meta.causes[c],points:[p,q]})))
+   .sort((x,y)=>x.seq-y.seq))
+}
 function setup(){
  if(!meta.compare)B=A;
  document.querySelector('.tag').textContent=meta.robot.toUpperCase();
@@ -48,6 +56,29 @@ function setup(){
    const hit=a.find(([x,v],i)=>match(v,a[i-1]?.[1],x));
    if(hit)events.push([Math.min(end,hit[0]+.08),label]);
  }
+ const byStamp=new Map(B.graph_audit.map(row=>[String(row[1].stamp),row]));
+ const matched=[];
+ for(const [ts,d] of B.topology){
+   const row=byStamp.get(String(d.stamp));
+   if(!row)continue;
+   d.audit=row;
+   const when=Math.max(ts,row[0]),a=row[1];
+   const prev=matched.at(-1);
+   a.since=prev&&a.degree===0&&prev[1].degree===0&&a.anchor===prev[1].anchor&&when-prev[0]<=2.5?prev[1].since:when;
+   matched.push([when,a]);
+   for(const op of operations(a)){
+     const item=new Option(fmt(when)+' s　'+op.label,when);
+     item.edge={...op,a};$('mutation').add(item)
+   }
+ }
+ $('mutation').onchange=e=>{if(e.target.value){selectedEdge=e.target.selectedOptions[0].edge;seek(+e.target.value);e.target.selectedIndex=0}};
+ $('changes').style.display=$('mutation').length>1?'flex':'none';
+ event(matched,'锚点孤立',a=>a.degree===0);
+ event(matched,'锚点恢复',(a,p)=>p?.degree===0&&a.degree>0);
+ event(matched,'双图边差异',a=>a.key_only.length||a.fusion_only.length);
+ event(matched,'关键先删后补',a=>a.key_readded);
+ event(matched,'融合先加后删',a=>a.fusion_retracted);
+ event(matched,'融合删边',a=>a.fusion_removed.length);
  event(B.topology,'首次原点命中',d=>d.origin_hits?.length);
  event(B.topology,'无搜索起点',d=>d.fresh&&d.seed?.length===0);
  event(B.topology,'候选恢复',(d,p)=>p?.fresh&&!p.candidates.length&&d.candidates.length);
@@ -62,7 +93,7 @@ function setup(){
      result.add([v.skeleton_edges[i].join(','),v.skeleton_edges[i+1].join(',')].sort().join('|'));
    return result;
  }
- event(B.topology,'骨架删边',(v,p)=>{
+ if(!B.graph_audit.length)event(B.topology,'骨架边减少（投影）',(v,p)=>{
    if(!p)return false;
    const current=edgeKeys(v);
    return [...edgeKeys(p)].some(key=>!current.has(key))
@@ -103,6 +134,7 @@ function draw(){
    for(let j=0;j<points.length;j+=2)g.fillRect(ox+points[j]*s/40-1,oy-points[j+1]*s/40-1,2.2,2.2)
  }
  const frame=at(D.topology),d=frame?.[1],panel=$('graph'+n);
+ const a=d?.audit&&d.audit[0]<=t&&t-frame[0]<=2.5?d.audit[1]:null;
  if(n){
    let caption=meta.compare?'右图重算':'右图记录';
    caption+='  ·  碰撞输入 '+(points?points.length/2+' 点':'无近期数据');
@@ -115,6 +147,16 @@ function draw(){
        caption+='  ·  车辆视点 '+({free:'空闲',blocked:'碰撞',outside:'越界'}[d.origin_state]||'未知')+'  ·  直接命中 '+d.origin_hits.length+'  ·  种子 '+d.seed.length
      }else caption+='  ·  等待新关键帧'
    }else caption+='  ·  无分级诊断快照';
+   if(a){
+     caption+='\n关键位姿 '+a.poses+' 个 · 当前 #'+a.local+' 度 '+a.local_degree+' → #'+a.mapped+
+       '　融合锚点 #'+a.anchor+(a.degree===0?' 孤立 '+fmt(t-a.since)+' s':a.degree<0?' 未建立':' 度 '+a.degree)+
+       '　共同 / 仅关键 / 仅融合 '+a.common+' / '+a.key_only.length+' / '+a.fusion_only.length+
+       '　未映射 / 折叠 '+a.missing+' / '+a.collapsed;
+     caption+='　同轮先删后补 / 先加后删　关键 '+a.key_readded+' / '+a.key_retracted+'　融合 '+a.fusion_readded+' / '+a.fusion_retracted;
+     const ops=operations(a);
+     caption+='\n本轮 '+(ops.slice(0,3).map(op=>op.label).join('　')||'无边操作')+(ops.length>3?'　共 '+ops.length+' 次，见下方骨架事件':'');
+     if(selectedEdge?.a===a)caption+='　选中 '+selectedEdge.label;
+   }else caption+=B.graph_audit.length?'\n无同帧骨架诊断':'\n未录制骨架事件，无法追溯原因';
    $('diag').style.whiteSpace='pre-line';$('diag').textContent=caption
  }
  panel.textContent=d?'':D.topology.length?'等待首帧拓扑':'未录制拓扑快照';
@@ -153,6 +195,18 @@ function draw(){
        for(let p of d.seed)dot(p,colors[15],5);
        for(let p of d.origin){let [x,y]=xy(p);g.strokeStyle='#fff';g.lineWidth=1.5;g.strokeRect(x-6,y-6,12,12)}
        for(let p of d.origin_hits){dot(p,'white',5);dot(p,'#ff2438',3.6)}
+     }
+     if(a){
+       ['key_only','fusion_only','fusion_added','fusion_removed'].forEach((k,i)=>{
+         if(on[16+i])edges(a[k].flatMap(row=>row.slice(-2)),colors[16+i],i<2?5:3);
+       });
+       if(selectedEdge?.a===a){
+         edges(selectedEdge.points,'#fff',4);
+         for(const point of selectedEdge.points)dot(point,'white',5)
+       }
+       if(a.degree===0&&d.anchor.length&&on[6]){
+         g.beginPath();g.arc(...xy(d.anchor[0]),11,0,Math.PI*2);g.strokeStyle='#ff4559';g.lineWidth=2;g.stroke()
+       }
      }
      if(on[7])edges(d.history,colors[7],2.4);
    }

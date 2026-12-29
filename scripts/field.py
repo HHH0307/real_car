@@ -1,6 +1,6 @@
 """单车规划测试工具，只订阅观测数据，不启动驱动或控制器。"""
 import argparse
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime
 import math
 import os
@@ -13,7 +13,7 @@ import time
 
 import yaml
 
-from .topology import snapshot, describe_graph
+from .topology import snapshot, describe_graph, audit, describe_audit, CAUSES, EVENTS, reversals
 from .vehicle import ROOT, describe, select
 
 LIDAR = '/cx/lslidar_point_cloud'
@@ -31,6 +31,7 @@ def topics(robot):
         prefix + 'state_estimation_at_scan': 'Odometry', prefix + 'sensor_scan': 'PointCloud2',
         prefix + 'terrain_map': 'PointCloud2', prefix + 'terrain_map_ext': 'PointCloud2',
         prefix + 'preview/collision_cloud': 'PointCloud2',
+        prefix + 'preview/graph_audit': 'MarkerArray',
         prefix + 'preview/topology': 'MarkerArray',
         prefix + 'preview/way_point': 'PointStamped', prefix + 'preview/global_path': 'Path',
         prefix + 'preview/local_path': 'Path', prefix + 'preview/path_map': 'Path',
@@ -48,6 +49,9 @@ class Sample:
         self.backwards = False
         self.valid = None
         self.invalid_since = None
+        self.audit = None
+        self.operations = Counter()
+        self.isolated_frames = 0
         self.graph = None
         self.graph_error = None
 
@@ -58,7 +62,19 @@ class Sample:
         self.count += 1
         if hasattr(msg, 'markers'):
             try:
-                self.graph = snapshot(msg)
+                if any(m.ns == 'audit_anchor' for m in msg.markers):
+                    self.audit = audit(msg)
+                    for key, count in reversals(self.audit).items():
+                        if count:
+                            graph = '关键' if key.startswith('key_') else '融合'
+                            order = '先删后补' if key.endswith('readded') else '先加后删'
+                            self.operations[graph + order] += count
+                    self.isolated_frames += self.audit['degree'] == 0
+                    for layer, label in zip(EVENTS, ('关键+', '关键-', '融合+', '融合-')):
+                        for _, a, b, reason, *_ in self.audit[layer]:
+                            self.operations[label + CAUSES[reason]] += 1
+                else:
+                    self.graph = snapshot(msg)
             except ValueError as exc:
                 self.graph_error = str(exc)
                 return
@@ -87,6 +103,10 @@ class Sample:
             return '未收到消息'
         span = self.last - self.first
         rate = f'{(self.count - 1) / span:.1f} Hz' if span else '仅 1 帧'
+        if self.audit is not None:
+            ops = '、'.join(f'{k} {v}' for k, v in self.operations.items()) or '无增删'
+            return (f'{rate}，距末帧 {now - self.last:.2f}s，' + describe_audit(self.audit)
+                    + f'，采样期孤立 {self.isolated_frames}/{self.count} 帧，{ops}')
         if self.graph is not None:
             return f'{rate}，距末帧 {now - self.last:.2f}s，' + describe_graph(self.graph)
         if self.valid is not None:
@@ -157,6 +177,17 @@ def report(robot, samples, node, connected, problems=()):
         if (name.endswith(('/path', '/path_map')) and state.invalid_since is not None
                 and sample.size and sample.last > state.invalid_since + .5 and now - sample.last < .5):
             errors.append(f'{name} 航点撤销后仍发布非空路径')
+        if name.endswith('/graph_audit'):
+            if sample.graph_error or not sample.count or now - sample.last > 2.5:
+                errors.append(sample.graph_error or '骨架诊断停更')
+                continue
+            d = sample.audit
+            if d and (d['mapped'] != d['anchor'] or d['mapped'] < 0):
+                warnings.append('当前关键位姿未映射或与融合锚点不一致')
+            if d and d['degree'] == 0:
+                warnings.append('两图锚点均孤立' if d['local_degree'] == 0 else '融合锚点孤立，核对映射与删边记录')
+            if d and (d['key_only'] or d['fusion_only'] or d['missing'] or d['collapsed']):
+                warnings.append('双图有差异，查看 graph_audit 对应边及同步、碰撞事件')
         if name.endswith('/topology'):
             if sample.graph_error or not sample.count or now - sample.last > 2.5:
                 errors.append(sample.graph_error or '拓扑快照停更')

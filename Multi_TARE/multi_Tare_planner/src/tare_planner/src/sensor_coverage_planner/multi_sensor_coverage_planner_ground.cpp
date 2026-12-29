@@ -400,6 +400,11 @@ bool SensorCoveragePlanner3D::initialize() {
   start_time_ = this->now();
   global_direction_switch_time_ = start_time_;
   InitializeData();
+  if (preview_only_) {
+    audit_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("graph_audit", 5);
+    keypose_graph_->audit_source = "grid";
+    merger_graph_->audit_source = "sync";
+  }
   last_goal.point.x = -1;
   last_goal.point.y = -1;
   last_goal.point.z = -1;
@@ -600,7 +605,9 @@ void SensorCoveragePlanner3D::RegisteredScanCallback(const sensor_msgs::msg::Poi
   {
     keypose_.pose.pose.position = robot_position_;
     keypose_.pose.covariance[0] = keypose_count_++;
+    if (preview_only_) keypose_graph_->audit_source = "pose";
     cur_keypose_node_ind_ = keypose_graph_->AddKeyposeNode(keypose_, *(planning_env_));
+    if (preview_only_) keypose_graph_->audit_source = "grid";
     pointcloud_downsizer_.Downsize(registered_scan_stack_->cloud_, kKeyposeCloudDwzFilterLeafSize,
                                    kKeyposeCloudDwzFilterLeafSize, kKeyposeCloudDwzFilterLeafSize);
     keypose_cloud_->cloud_->clear();
@@ -945,10 +952,12 @@ void SensorCoveragePlanner3D::UpdateMergerGraph()
   // 融合条件为距离在加点距离的1/2，做点融合
   grid_world_->AddNode2MergerGraph(merger_graph_, Shared_Infor_map_);
   // 添加单机器人的边
+  if (preview_only_) merger_graph_->audit_source = "sync";
   merger_graph_->ProcessOneceDataAddEdge(Shared_Infor_map_);
   Shared_Infor_map_.clear();
 
   // 获取拼接图需要更改的边关系 MergerGraphEdge_Once_sub_
+  if (preview_only_) merger_graph_->audit_source = "remote";
   merger_graph_->UpdataOnceMergerGraphEdgeFromOthers(MergerGraphEdge_Once_sub_);
 
   MergerGraphEdge_Once_sub_.add_edge_set.clear();
@@ -956,6 +965,7 @@ void SensorCoveragePlanner3D::UpdateMergerGraph()
 
   // 在邻接网格中添加不同机器人之间的边
   // 传入merger_garph和viewpoint_manager_做碰撞检测
+  if (preview_only_) merger_graph_->audit_source = "bridge";
   grid_world_->AddDiffRobotEdge2MergerGraphOnNeighborCell(merger_graph_, viewpoint_manager_, add_edge);
 
   // 添加与当前机器人在范围内的其他机器人节点的连线
@@ -2380,6 +2390,8 @@ void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, 
     snapshot.markers.push_back(std::move(m));
   };
   auto connected = layer("connected", Marker::POINTS, .14, .1, 1, .78);
+  using Edge = std::pair<int,int>;
+  std::set<Edge> local_edges, fused_edges;
   auto graph = [&](const auto& source, bool merged) {
     const std::string name = merged ? "skeleton" : "keypose";
     auto nodes = layer(name + "_nodes", Marker::POINTS, merged ? .19 : .11,
@@ -2387,7 +2399,7 @@ void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, 
     auto edges = layer(name + "_edges", Marker::LINE_LIST, merged ? .045 : .025,
                        merged ? .1 : .3, merged ? .85 : .55, 1);
     const auto& adjacency = source->GetGraph();
-    std::set<std::pair<int, int>> unique;
+    auto& unique = merged ? fused_edges : local_edges;
     for (int i = 0; i < source->GetNodeNum(); ++i) {
       nodes.points.push_back(source->GetNodePosition(i));
       if (merged && source->GetNodeIsConnected(i)) connected.points.push_back(nodes.points.back());
@@ -2500,6 +2512,68 @@ void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, 
   }
   append(history);
   topology_pub_->publish(snapshot);
+
+  // Compare unique undirected edges in the fusion index space only.
+  snapshot.markers.clear();
+  auto events = [&](const auto& source, const std::string& prefix) {
+    auto added = layer(prefix + "_added", Marker::LINE_LIST, .065, .2, 1, .25);
+    auto removed = layer(prefix + "_removed", Marker::LINE_LIST, .08, 1, .15, .2);
+    int seq = 0;
+    for (const auto& e : source->audit_events) {
+      auto& m = e.added ? added : removed;
+      m.points.push_back(source->GetNodePosition(e.a));
+      m.points.push_back(source->GetNodePosition(e.b));
+      m.text += std::to_string(seq++) + "," + std::to_string(e.a) + "," +
+                std::to_string(e.b) + "," + e.reason + ";";
+    }
+    source->audit_events.clear();
+    append(added);
+    append(removed);
+  };
+  events(keypose_graph_, "key");
+  events(merger_graph_, "fusion");
+  auto key_only = layer("key_only", Marker::LINE_LIST, .055, 1, .68, .08);
+  auto fusion_only = layer("fusion_only", Marker::LINE_LIST, .055, .86, .3, 1);
+  auto status = layer("audit_anchor", Marker::SPHERE_LIST, .36, 1, .1, .1);
+  std::set<Edge> mapped;
+  int poses = 0, missing = 0, collapsed = 0, common = 0;
+  const int local = keypose_graph_->GetNodeNum() ? cur_keypose_node_ind_ : -1;
+  auto index = [&](int i) { return merger_graph_->MappedIndex(robot_id_, i); };
+  for (int i = 0; i < keypose_graph_->GetNodeNum(); ++i)
+    poses += keypose_graph_->GetNodeIsKeypose(i);
+  for (const auto& e : local_edges) {
+    int a = index(e.first), b = index(e.second);
+    if (a < 0 || b < 0 || a >= merger_graph_->GetNodeNum() || b >= merger_graph_->GetNodeNum())
+      ++missing;
+    else if (a == b) ++collapsed;
+    else mapped.insert(std::minmax(a,b));
+  }
+  auto line = [&](Marker& m, const Edge& e) {
+    m.points.push_back(merger_graph_->GetNodePosition(e.first));
+    m.points.push_back(merger_graph_->GetNodePosition(e.second));
+    m.text += std::to_string(e.first) + "," + std::to_string(e.second) + ";";
+  };
+  for (const auto& e : mapped) {
+    if (fused_edges.count(e)) ++common;
+    else line(key_only, e);
+  }
+  for (const auto& e : fused_edges)
+    if (!mapped.count(e)) line(fusion_only, e);
+  auto degree = [](const auto& edges, int node) {
+    return static_cast<int>(std::count_if(edges.begin(), edges.end(),
+      [node](const Edge& e) { return e.first == node || e.second == node; }));
+  };
+  const bool valid = id >= 0 && id < merger_graph_->GetNodeNum();
+  const int deg = valid ? degree(fused_edges, id) : -1;
+  if (deg == 0) status.points.push_back(merger_graph_->GetNodePosition(id));
+  for (int value : {local, local < 0 ? -1 : degree(local_edges, local), index(local),
+                    valid ? id : -1, deg, poses, missing, collapsed, common,
+                    static_cast<int>(local_edges.size()), static_cast<int>(fused_edges.size())})
+    status.text += std::to_string(value) + ",";
+  append(status);
+  append(key_only);
+  append(fusion_only);
+  audit_pub_->publish(snapshot);
 }
 
 void SensorCoveragePlanner3D::PublishPreview(

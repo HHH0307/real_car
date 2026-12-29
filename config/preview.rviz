@@ -42,12 +42,29 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /ROBOT_NAME/preview/waypoint_marker
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Topology and dashed history
+      Enabled: true
+      Topic:
+        Value: /ROBOT_NAME/preview/topology
+        Reliability Policy: Reliable
+      Namespaces:
+        keypose_nodes: false
+        keypose_edges: false
+        skeleton_nodes: true
+        skeleton_edges: true
+        connected: true
+        anchor: true
+        candidates: false
+        covered: false
+        exploring: false
+        history: true
     - Class: rviz_default_plugins/Path
-      Name: Global route
+      Name: Current global route
       Enabled: true
       Topic:
         Value: /ROBOT_NAME/preview/global_path
-      Color: 250; 190; 45
+      Color: 188; 150; 255
       Line Style: Billboards
       Line Width: 0.08
     - Class: rviz_default_plugins/Path
@@ -55,7 +72,7 @@ Visualization Manager:
       Enabled: true
       Topic:
         Value: /ROBOT_NAME/preview/local_path
-      Color: 107; 174; 255
+      Color: 255; 212; 105
       Line Style: Billboards
       Line Width: 0.06
     - Class: rviz_default_plugins/Path

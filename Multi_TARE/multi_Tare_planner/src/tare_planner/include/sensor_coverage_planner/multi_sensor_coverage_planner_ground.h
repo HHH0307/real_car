@@ -9,6 +9,9 @@
  *
  */
 #pragma once
+#include <visualization_msgs/msg/marker_array.hpp>
+#include <deque>
+#include <set>
 
 #include <cmath>
 #include <vector>
@@ -208,8 +211,14 @@ private:
   double marker_timeout_ = 2.5;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr preview_marker_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr validity_pub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr topology_pub_;
+  std::deque<nav_msgs::msg::Path> previous_routes_;
+  nav_msgs::msg::Path current_route_;
+  std::set<int> observed_cells_;
+  void ShareGraphChanges();
+  void PublishTopology(const nav_msgs::msg::Path& route, bool fresh);
   void PublishPreview(const exploration_path_ns::ExplorationPath& global,
-                      const exploration_path_ns::ExplorationPath& local);
+                      const exploration_path_ns::ExplorationPath& local, bool fresh = true);
   bool relocation_;
   bool start_exploration_;
   bool exploration_finished_;

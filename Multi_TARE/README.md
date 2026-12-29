@@ -11,7 +11,7 @@
 | fastlio_bridge | /Odometry、/cloud_registered | /robot_1/state_estimation、/robot_1/registered_scan |
 | multi_sensorScanGeneration | 同步后的位姿和世界系点云 | /robot_1/state_estimation_at_scan、/robot_1/sensor_scan |
 | multi_terrainAnalysis、multi_terrainAnalysisExt | 位姿、点云和近场地形 | /robot_1/terrain_map、/robot_1/terrain_map_ext |
-| multi_tare_planner_node | 扫描时位姿、注册点云和地形 | /robot_1/preview/global_path、local_path、way_point（同一前缀） |
+| multi_tare_planner_node | 扫描时位姿、注册点云和地形 | /robot_1/preview/global_path、local_path、way_point、waypoint_valid、topology（同一前缀） |
 | multi_localPlanner | 位姿、地形和预览航点 | /robot_1/preview/path_map（地图系）、/robot_1/preview/path（车体系） |
 
 桥接器按扫描结束时间精确配对。要求里程计为 camera_init → body，非空点云位于 camera_init。桥接器保留原始点坐标和时间戳，发布 camera_init → robot_1/map 的单位变换、map 到 sensor 的动态位姿，以及 sensor 到 vehicle 的单位变换。后者暂用 IMU 原点近似车辆参考点。缺帧、时间戳不一致或坐标系不符时不会输出该帧。回放需包含同一套 FAST-LIO2 输出，避免与实时定位同时发布。
@@ -35,3 +35,13 @@ source /opt/ros/humble/setup.bash
 ```
 
 超时测试独占本机 ROS 域 178，使用 0.6 秒测试窗口，检查断流后清空路径、拒绝迟到消息和主动撤销。两个测试均不打开硬件。
+
+## 拓扑骨架的维护与观测
+
+全局求解器 `SolveGlobalMdvrp_merger_graph` 使用融合图查询最短路。局部关键位姿图包含车辆关键位姿以及连接网格的辅助节点，融合图通过节点映射和增删边消息维护。单车时两者可以非常相近。预览沿用原图和求解器，不以轨迹采样或历史路径替代骨架。
+
+- 新关键帧到达且候选为零时，仍更新关键位姿图碰撞和连通性，同步变更到融合图并重检连接。跳过覆盖推断和路径求解，撤销航点。无新关键帧时保留图并标注等待，不将旧观测当作新观测。
+- 每轮发布一次 `/robot_1/preview/topology`（visualization_msgs/MarkerArray，地图坐标系）。以整帧替换上帧，空层用 DELETE。图在本次运行期间维护，重启不加载上一趟的骨架。节点按内部索引排列，边按节点索引对去重，允许碰撞检查删除旧连接。
+- `keypose_nodes/edges` 和 `skeleton_nodes/edges` 分别对应关键位姿图和融合图。后者青色边表示图中存在连接，未必与车连通。`connected` 标记当前连通分量，`anchor` 标记当前关键位姿映射到的节点，编号在 text 字段中。映射缺失时不默认指向 0，原连通检查可退回最近节点。
+- `candidates` 是本轮候选视点，text 区分 fresh 和 no_scan。`covered`、`exploring` 仅标记曾进入邻域网格中的已覆盖和探索中单元中心，不代表真实可通行面积或全部未知区域。
+- `history` 是独立的断续线段集合，按路线点坐标变化归档，最多保留 8 条，永不参与求解和航点发布。RViz 可能保留停止发布前的最后画面，请结合诊断检查快照时间。

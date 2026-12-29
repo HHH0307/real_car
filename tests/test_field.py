@@ -46,6 +46,11 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(self.report(), 0)
         self.assertIn('当前没有有效航点', self.out.getvalue())
 
+    def test_topology_dropout(self):
+        self.samples["/robot_3/preview/topology"].count = 0
+        self.assertEqual(self.report(), 1)
+        self.assertIn("拓扑快照停更", self.out.getvalue())
+
     def test_validity_dropout(self):
         self.samples['/robot_3/preview/waypoint_valid'].count = 0
         self.assertEqual(self.report(), 1)

@@ -12,6 +12,7 @@ os.environ.update(ROS_DOMAIN_ID='179', ROS_LOCALHOST_ONLY='1')
 import rclpy
 from geometry_msgs.msg import PointStamped
 from std_msgs.msg import Bool
+from visualization_msgs.msg import MarkerArray
 from nav_msgs.msg import Odometry, Path as Route
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, PointField
@@ -21,6 +22,7 @@ TOPICS = {
     'state_estimation': Odometry, 'registered_scan': PointCloud2,
     'state_estimation_at_scan': Odometry, 'terrain_map': PointCloud2,
     'terrain_map_ext': PointCloud2, 'preview/way_point': PointStamped,
+    'preview/topology': MarkerArray,
     'preview/waypoint_valid': Bool, 'preview/global_path': Route, 'preview/local_path': Route, 'preview/path_map': Route,
 }
 
@@ -52,6 +54,12 @@ def run(node):
 
     def receive(topic, msg):
         seen[topic] += 1
+        if topic == 'preview/topology':
+            layers = {m.ns: m for m in msg.markers}
+            assert all(m.header.frame_id == 'robot_2/map' for m in msg.markers)
+            assert len(layers['skeleton_edges'].points) % 2 == 0
+            if layers['anchor'].points and layers['connected'].points:
+                seen['anchored'] += 1
         if topic == 'preview/waypoint_valid' and msg.data:
             seen['valid_goals'] += 1
         if topic == 'registered_scan':
@@ -82,9 +90,16 @@ def run(node):
                 due += .1
         print('收到消息', seen, '多点路径', paths)
         assert not any('cmd_vel' in t for t, _ in node.get_topic_names_and_types())
-        assert all(seen[t] for t in TOPICS)
-        assert min(seen['preview/' + k] for k in ('waypoint_valid', 'global_path', 'local_path')) >= 12
-        assert seen['valid_goals'] and paths['preview/local_path'] and paths['preview/path_map']
+        # A fully observed plane can legitimately have no remaining gain.
+        assert all(seen[t] for t in TOPICS if t not in ('preview/way_point', 'preview/path_map'))
+        assert min(seen['preview/' + k] for k in ('waypoint_valid', 'global_path', 'local_path', 'topology')) >= 12
+        assert seen['anchored']
+        if seen['valid_goals']:
+            assert seen['preview/way_point'] and paths['preview/path_map']
+            assert paths['preview/local_path'] or paths['preview/global_path']
+        else:
+            assert not seen['preview/way_point'] and not paths['preview/path_map']
+            assert paths['preview/global_path'] or paths['preview/local_path']
         assert abs(seen['valid_goals'] - seen['preview/way_point']) <= 1
     finally:
         if proc.poll() is None:

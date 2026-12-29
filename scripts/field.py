@@ -13,6 +13,7 @@ import time
 
 import yaml
 
+from .topology import snapshot, describe_graph
 from .vehicle import ROOT, describe, select
 
 LIDAR = '/cx/lslidar_point_cloud'
@@ -29,6 +30,7 @@ def topics(robot):
         prefix + 'state_estimation': 'Odometry', prefix + 'registered_scan': 'PointCloud2',
         prefix + 'state_estimation_at_scan': 'Odometry', prefix + 'sensor_scan': 'PointCloud2',
         prefix + 'terrain_map': 'PointCloud2', prefix + 'terrain_map_ext': 'PointCloud2',
+        prefix + 'preview/topology': 'MarkerArray',
         prefix + 'preview/way_point': 'PointStamped', prefix + 'preview/global_path': 'Path',
         prefix + 'preview/local_path': 'Path', prefix + 'preview/path_map': 'Path',
         prefix + 'preview/path': 'Path', prefix + 'preview/waypoint_valid': 'Bool',
@@ -44,12 +46,21 @@ class Sample:
         self.size = None
         self.backwards = False
         self.valid = None
+        self.graph = None
+        self.graph_error = None
 
     def receive(self, msg):
         self.last = time.monotonic()
         if not self.count:
             self.first = self.last
         self.count += 1
+        if hasattr(msg, 'markers'):
+            try:
+                self.graph = snapshot(msg)
+            except ValueError as exc:
+                self.graph_error = str(exc)
+                return
+            msg = msg.markers[0]
         if not hasattr(msg, 'header'):
             self.valid = msg.data
             return
@@ -70,6 +81,8 @@ class Sample:
             return '未收到消息'
         span = self.last - self.first
         rate = f'{(self.count - 1) / span:.1f} Hz' if span else '仅 1 帧'
+        if self.graph is not None:
+            return f'{rate}，距末帧 {now - self.last:.2f}s，' + describe_graph(self.graph)
         if self.valid is not None:
             return f'{rate}，距末帧 {now - self.last:.2f}s，' + ('航点有效' if self.valid else '无有效航点')
         size = '' if self.size is None else f'，末帧 {self.size} 点'
@@ -86,7 +99,8 @@ def check(robot, seconds):
     from sensor_msgs.msg import Imu, PointCloud2
 
     from std_msgs.msg import Bool
-    types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2, Bool)}
+    from visualization_msgs.msg import MarkerArray
+    types = {t.__name__: t for t in (PointStamped, Odometry, Path, Imu, PointCloud2, Bool, MarkerArray)}
     rclpy.init(args=[])
     node = rclpy.create_node('real_car_check')
     try:
@@ -118,6 +132,20 @@ def report(robot, samples, node, connected):
         planning = '/preview/' in name
         if len(pubs) != 1:
             errors.append(f'{name} 发布端数量为 {len(pubs)}，应为 1')
+        if name.endswith('/topology'):
+            if sample.graph_error or not sample.count or now - sample.last > 2.5:
+                errors.append(sample.graph_error or '拓扑快照停更')
+                continue
+            graph = sample.graph
+            if graph is not None:
+                if not graph['fresh']:
+                    warnings.append('拓扑保留上一帧，等待新关键帧')
+                elif not graph['candidates']:
+                    warnings.append('无候选视点，检查近场碰撞和连通性')
+                if not graph['anchor']:
+                    warnings.append('当前位姿未映射到融合骨架')
+                if len(graph['connected']) < len(graph['skeleton_nodes']):
+                    warnings.append('存在与当前连通分量分离的骨架节点')
         if name.endswith('/waypoint_valid'):
             if not sample.count or now - sample.last > 2.5:
                 errors.append('航点有效性状态停更，请检查 TARE 和输入数据')

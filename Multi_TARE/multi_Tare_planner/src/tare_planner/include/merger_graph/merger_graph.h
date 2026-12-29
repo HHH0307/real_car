@@ -113,6 +113,7 @@ public:
   void UpdataOnceMergerGraphEdge(tare_planner::msg::MergerGraphEdge& shared_merger_graph_edge ,
                                                                             const std::vector<std::pair<int,int>>& add_edge,
                                                                             const std::vector<std::pair<int,int>>& delete_edge);
+  int CurrentAnchor() const { return current_mergerpose_id_; }
   void UpdataOnceMergerGraphEdgeFromOthers(tare_planner::msg::MergerGraphEdge& MergerGraphEdge_Once_sub);
 
 private:
@@ -137,7 +138,7 @@ private:
   std::vector<std::map<int, int>> mergerind_robot_keyposeind_;
 
 
-  int current_mergerpose_id_;  //当前的  机器人位姿     的索引
+  int current_mergerpose_id_ = -1;  //当前的  机器人位姿     的索引
 
   // 融合点个数
   int fusion_node_num;

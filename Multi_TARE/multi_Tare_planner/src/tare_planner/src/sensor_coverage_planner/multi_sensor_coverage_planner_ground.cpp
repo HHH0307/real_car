@@ -388,6 +388,7 @@ bool SensorCoveragePlanner3D::initialize() {
   ReadParameters();
   preview_only_ = declare_parameter<bool>("preview_only", false);
   if (preview_only_) {
+    topology_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("topology", 1);
     validity_pub_ = create_publisher<std_msgs::msg::Bool>("waypoint_valid", 1);
     preview_marker_ = create_publisher<visualization_msgs::msg::Marker>("waypoint_marker", 1);
     marker_timeout_ = declare_parameter<double>("marker_timeout", 2.5);
@@ -1164,6 +1165,21 @@ void SensorCoveragePlanner3D::UpdateGlobalRepresentation() {
 }
 
 // 新增更新全局状态
+void SensorCoveragePlanner3D::ShareGraphChanges()
+{
+  // 构建并发布共享融合信息
+  tare_planner::msg::SharedMergerInfor Shared_Infor(keypose_graph_->GetSharedInfor());  // ROS2消息命名空间
+  Shared_Infor.robot_id = robot_id_;
+  SharedMergerInfor_pub_->publish(Shared_Infor);  // ROS2发布方式
+
+  // 将本地共享信息添加到全局处理映射
+  AddLocalSharedMergerInfor(Shared_Infor);
+
+  // 清除本次更新的稀疏图信息
+  keypose_graph_->ClearSharedInfor();
+
+}
+
 void SensorCoveragePlanner3D::GlobalStatuUpdate()
 {
   misc_utils_ns::Timer global_tsp_timer("Global StatuUpdate");
@@ -1197,16 +1213,7 @@ void SensorCoveragePlanner3D::GlobalStatuUpdate()
   // 在网格间添加路径
   grid_world_->AddPathsInBetweenCells(viewpoint_manager_, keypose_graph_);
 
-  // 构建并发布共享融合信息
-  tare_planner::msg::SharedMergerInfor Shared_Infor(keypose_graph_->GetSharedInfor());  // ROS2消息命名空间
-  Shared_Infor.robot_id = robot_id_;
-  SharedMergerInfor_pub_->publish(Shared_Infor);  // ROS2发布方式
-  
-  // 将本地共享信息添加到全局处理映射
-  AddLocalSharedMergerInfor(Shared_Infor);
-  
-  // 清除本次更新的稀疏图信息
-  keypose_graph_->ClearSharedInfor();
+  ShareGraphChanges();
 
   // 更新候选视点单元格状态
   viewpoint_manager_->UpdateCandidateViewPointCellStatus(grid_world_);
@@ -2373,9 +2380,115 @@ bool SensorCoveragePlanner3D::GetLookAheadPoint_Localpath(const exploration_path
 
 // Only use geometry computed this cycle. Never extrapolate past the path or
 // send the preview target to a navigation action/goal topic.
+// Full snapshots replace, rather than accumulate, edges removed by collision checks.
+// Each namespace has a stable id, including when the corresponding set is empty.
+void SensorCoveragePlanner3D::PublishTopology(const nav_msgs::msg::Path& route, bool fresh)
+{
+  using Marker = visualization_msgs::msg::Marker;
+  visualization_msgs::msg::MarkerArray snapshot;
+  auto layer = [&](const std::string& name, int type, float size, float r, float g, float b) {
+    Marker m;
+    m.ns = name;
+    m.header = route.header;
+    m.pose.orientation.w = 1;
+    m.type = type;
+    m.scale.x = m.scale.y = m.scale.z = size;
+    m.color.r = r;
+    m.color.g = g;
+    m.color.b = b;
+    m.color.a = 1;
+    return m;
+  };
+  auto append = [&](Marker& m) {
+    if (m.points.empty()) m.action = Marker::DELETE;
+    snapshot.markers.push_back(std::move(m));
+  };
+  auto connected = layer("connected", Marker::POINTS, .14, .1, 1, .78);
+  auto graph = [&](const auto& source, bool merged) {
+    const std::string name = merged ? "skeleton" : "keypose";
+    auto nodes = layer(name + "_nodes", Marker::POINTS, merged ? .19 : .11,
+                       merged ? 1 : .25, .63, merged ? .24 : 1);
+    auto edges = layer(name + "_edges", Marker::LINE_LIST, merged ? .045 : .025,
+                       merged ? .1 : .3, merged ? .85 : .55, 1);
+    const auto& adjacency = source->GetGraph();
+    std::set<std::pair<int, int>> unique;
+    for (int i = 0; i < source->GetNodeNum(); ++i) {
+      nodes.points.push_back(source->GetNodePosition(i));
+      if (merged && source->GetNodeIsConnected(i)) connected.points.push_back(nodes.points.back());
+      if (i >= static_cast<int>(adjacency.size())) continue;
+      for (int j : adjacency[i]) {
+        if (j < 0 || j >= source->GetNodeNum() || i == j) continue;
+        if (!unique.emplace(std::min(i,j), std::max(i,j)).second) continue;
+        edges.points.push_back(nodes.points.back());
+        edges.points.push_back(source->GetNodePosition(j));
+      }
+    }
+    append(nodes);
+    append(edges);
+  };
+  graph(keypose_graph_, false);
+  graph(merger_graph_, true);
+  append(connected);
+  auto anchor = layer("anchor", Marker::SPHERE_LIST, .28, 1, .3, .15);
+  const int id = merger_graph_->CurrentAnchor();
+  if (id >= 0 && id < merger_graph_->GetNodeNum())
+    anchor.points.push_back(merger_graph_->GetNodePosition(id));
+  anchor.text = std::to_string(id);
+  append(anchor);
+  auto candidates = layer("candidates", Marker::POINTS, .045, .95, .9, .3);
+  candidates.text = fresh ? "fresh" : "no_scan";
+  if (fresh) {
+    for (int i : viewpoint_manager_->GetViewPointCandidateIndices())
+      candidates.points.push_back(viewpoint_manager_->GetViewPointPosition(i));
+    for (int i : grid_world_->GetNeighborCellIndices()) observed_cells_.insert(i);
+  }
+  append(candidates);
+  auto covered = layer("covered", Marker::CUBE_LIST, .35, .3, .8, .55);
+  auto exploring = layer("exploring", Marker::CUBE_LIST, .35, 1, .53, .25);
+  for (int i : observed_cells_) {
+    const auto status = grid_world_->GetCellStatus(i);
+    if (status == grid_world_ns::CellStatus::COVERED || status == grid_world_ns::CellStatus::COVERED_BY_OTHERS)
+      covered.points.push_back(grid_world_->GetCellPosition(i));
+    else if (status == grid_world_ns::CellStatus::EXPLORING)
+      exploring.points.push_back(grid_world_->GetCellPosition(i));
+  }
+  append(covered);
+  append(exploring);
+
+  // Archive superseded geometry only. Never feed history back to planning.
+  auto same = [](const auto& a, const auto& b) { return a.pose.position == b.pose.position; };
+  if (!current_route_.poses.empty() &&
+      (current_route_.poses.size() != route.poses.size() ||
+       !std::equal(route.poses.begin(), route.poses.end(), current_route_.poses.begin(), same))) {
+    previous_routes_.push_back(std::move(current_route_));
+    if (previous_routes_.size() > 8) previous_routes_.pop_front();
+  }
+  current_route_ = route;
+  auto history = layer("history", Marker::LINE_LIST, .035, .78, .65, 1);
+  history.color.a = .55;
+  for (const auto& path : previous_routes_) {
+    for (size_t i = 1; i < path.poses.size(); ++i) {
+      const auto& a = path.poses[i-1].pose.position;
+      const auto& b = path.poses[i].pose.position;
+      const double len = std::hypot(b.x-a.x, b.y-a.y);
+      for (double d = 0; d < len; d += .35) {
+        for (double u : {d/len, std::min(1., (d+.19)/len)}) {
+          auto point = a;
+          point.x += (b.x-a.x)*u;
+          point.y += (b.y-a.y)*u;
+          point.z += (b.z-a.z)*u;
+          history.points.push_back(point);
+        }
+      }
+    }
+  }
+  append(history);
+  topology_pub_->publish(snapshot);
+}
+
 void SensorCoveragePlanner3D::PublishPreview(
     const exploration_path_ns::ExplorationPath& global,
-    const exploration_path_ns::ExplorationPath& local)
+    const exploration_path_ns::ExplorationPath& local, bool fresh)
 {
   const auto stamp = now();
   const auto frame = robot_name + "/map";
@@ -2385,8 +2498,9 @@ void SensorCoveragePlanner3D::PublishPreview(
     msg.header.frame_id = frame;
     msg.header.stamp = stamp;
     publisher->publish(msg);
+    return msg;
   };
-  publish_path(global, global_path_publisher_);
+  PublishTopology(publish_path(global, global_path_publisher_), fresh);
   publish_path(local, local_tsp_path_publisher_);
 
   const Eigen::Vector3d robot(robot_position_.x, robot_position_.y, robot_position_.z);
@@ -2611,7 +2725,7 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
   RCLCPP_DEBUG(this->get_logger(), "++++++++++++++++++++++++++++++ start ++++++++++++++++++++++++++++++");
   
   if (preview_only_ && !keypose_cloud_update_) {
-    PublishPreview({}, {});
+    PublishPreview({}, {}, false);
     return;
   }
   if (keypose_cloud_update_)
@@ -2628,7 +2742,14 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
                  exploration_finished_);
     if (viewpoint_candidate_count == 0)
     {
-      if (preview_only_) PublishPreview({}, {});
+      if (preview_only_) {
+        // No viewpoints still means fresh scans. Maintain the graph without
+        // inferring that the surrounding cells have been covered.
+        UpdateKeyposeGraph();
+        ShareGraphChanges();
+        UpdateMergerGraph();
+        PublishPreview({}, {});
+      }
       RCLCPP_WARN(this->get_logger(), "No candidate viewpoints; waiting for next scan");
       return;
     }

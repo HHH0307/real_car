@@ -633,7 +633,13 @@ void MergerGraph::AddEdgeLocalRobotWithOtherRobotNodesInRange(
   // {
   //   return;
   // }
-  current_mergerpose_id_ = robot_keyposeind_mergerind_[robot_id][cur_keypose_ind];
+  // A missing mapping must not silently attach the vehicle to node zero.
+  current_mergerpose_id_ = -1;
+  const auto robot = robot_keyposeind_mergerind_.find(robot_id);
+  if (robot == robot_keyposeind_mergerind_.end()) return;
+  const auto anchor = robot->second.find(cur_keypose_ind);
+  if (anchor == robot->second.end() || anchor->second < 0 || anchor->second >= GetNodeNum()) return;
+  current_mergerpose_id_ = anchor->second;
   geometry_msgs::msg::Point start_point = GetNodePosition(current_mergerpose_id_);
 
   //  使用ikdtree    在  以   start_point     为中心 求  范围  range  的  节点

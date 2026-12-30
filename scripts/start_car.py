@@ -15,7 +15,7 @@ from .serial_probe import probe
 
 import yaml
 
-from .vehicle import describe, select
+from .vehicle import describe, select, startup_ports
 from . import preview
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,14 +94,24 @@ def check(args, commands, cfg):
     if ports:
         from setup_hardware import usb_devices
         devices = list(usb_devices())
+        try:
+            identities = startup_ports(cfg)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
     for port in ports:
         role = 'imu' if port == '/dev/fdilink_ahrs' else 'chassis'
-        hardware = cfg[role]
+        if role not in identities:
+            message = f'{role} 尚未配置，请运行 ./setup_hardware.py --auto-detect --vehicle ' + cfg['vehicle']['name']
+            if not args.check:
+                raise SystemExit(message)
+            print('警告：' + message)
+            continue
+        hardware = identities[role]
         model = hardware['usb_id']
-        serial = os.getenv(role.upper() + '_SERIAL', hardware['serial'])
+        serial = hardware['serial']
         matches = [tty for tty, pair, sn in devices if ':'.join(pair) == model and sn == serial]
         if Path(port).exists() and matches != [Path(port).resolve().name]:
-            raise SystemExit(f'{port} 与 {model} / {serial} 不唯一匹配，停止启动。请核对 --list-serial 和车辆 YAML')
+            raise SystemExit(f'{port} 与 {model} / {serial} 不唯一匹配，停止启动。请核对 --list-serial 和本机记录，更换后用 --auto-detect')
         if not Path(port).is_char_device() or not os.access(port, os.R_OK | os.W_OK):
             message = f'{port} 不可用，请检查设备、udev 和 dialout 权限'
             if not args.check:

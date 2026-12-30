@@ -21,7 +21,7 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [car_2](config/vehicles/car_2.yaml) | 192.168.1.201 | 192.168.1.103 | 2 |
 | [car_3](config/vehicles/car_3.yaml) | 192.168.1.202 | 192.168.1.104 | 3 |
 
-三辆车均使用 /24 掩码，MSOP 和 DIFOP 端口分别为 2368、2369。后两辆车的 IMU、底盘序列号和 FAST-LIO2 配置暂沿用现车，部署前请核实每车的 USB 序列号、外参和时间补偿。不同 ROS 域用于单车隔离，未配置跨域协同。驱动和定位使用原话题，规划按车号使用 /robot_N 前缀。
+三辆车均使用 /24 掩码，MSOP 和 DIFOP 端口分别为 2368、2369。串口在各板卡首次部署时自动识别。三车目前共用 FAST-LIO2 参数模板，部署前请分别核实外参和时间补偿。不同 ROS 域用于单车隔离，未配置跨域协同。驱动和定位使用原话题，规划按车号使用 /robot_N 前缀。
 
 ## Jetson 首次部署
 
@@ -66,8 +66,8 @@ cd ~/real_car
 
 - 永久切换用 `./install_deps.sh --deploy --vehicle car_3`。旧网口地址与新配置不符时脚本会停止，请核对并调整专用连接后再部署。
 - 临时切换用 `./start.sh --vehicle car_2`，只更改本次运行参数，不修改网卡或 udev。单独执行 `./setup_hardware.py --vehicle car_2 --check` 可预览硬件配置。
-- 新增车辆时复制 `config/vehicles/car_1.yaml` 为 `car_4.yaml`，同步修改 `vehicle.name` 和 `robot_id`，配置 ROS 域、雷达地址、端口、网口及两路串口。序列号必须加引号。将每车标定文件放入 `fast_lio2_ws/config/`，在 `fastlio.config` 中填写文件名。
-- 旧版本升级后先执行一次 `./build.sh` 更新雷达启动文件。仅修改 YAML 无需重编译。更改网口或串口参数后需重新配置硬件。独立运行厂商雷达启动脚本仍使用原厂配置，车辆参数由 `./start.sh` 注入。
+- 新增车辆时复制 `config/vehicles/car_3.yaml` 为 `car_4.yaml`，同步修改 `vehicle.name` 和 `robot_id`，配置 ROS 域、雷达地址、端口及网口。无需填写串口或序列号。将每车标定文件放入 `fast_lio2_ws/config/`，在 `fastlio.config` 中填写文件名。
+- 旧版本升级后先执行一次 `./build.sh` 更新雷达启动文件。仅修改 YAML 无需重编译。网口变化后重新配置硬件，串口换件用 `--auto-detect`。独立运行厂商雷达启动脚本仍使用原厂配置，车辆参数由 `./start.sh` 注入。
 
 ## 单独配置硬件
 
@@ -105,24 +105,35 @@ LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./setup_hardware.py --vehicle car_1
 | 外置 N100 | `1a86:55d4 / 0003` | `10c4:ea60 / 0003` | `/dev/fdilink_ahrs` |
 | WheelTec 底盘 | `10c4:ea60 / 0002` | `10c4:ea60 / 0002` | `/dev/wheeltec_controller` |
 
-car_2 两个 CP210x 都由 cp210x 驱动管理，显示为 ttyUSB0 和 ttyUSB1，插拔后编号可能交换。car_1 外置 IMU 使用另一种转接器，显示为 ttyACM0。car_2 的 0003 已实测收到 1808 个有效 FDILink 帧。换线后出现的 0002 按底盘配置，必须通过协议验证才绑定。无需将 ttyUSB 改名为 ttyACM。
+car_2 两个 CP210x 都由 cp210x 驱动管理，显示为 ttyUSB0 和 ttyUSB1，插拔后编号可能交换。car_1 外置 IMU 使用另一种转接器，显示为 ttyACM0。换线后实测 car_1 和 car_2 的外置 IMU 分别收到 1804 和 1809 个有效 FDILink 帧，两车底盘各收到 60 个有效 WheelTec 帧。无需将 ttyUSB 改名为 ttyACM。
 
-**首次部署**执行 `./install_deps.sh --deploy --vehicle car_2` 已包含协议核验、记住车号、编译和定位启动。只更新串口配置可执行：
+**新车首次部署**只需在板卡上运行一次（以 car_3 为例）：
 
 ```bash
-./setup_hardware.py --vehicle car_2 --check --require-imu
-./setup_hardware.py --vehicle car_2 --require-imu
+./install_deps.sh --deploy --vehicle car_3
+```
+
+本机没有该车记录时，脚本自动扫描支持的转接器、识别协议、生成并核验 udev 规则、保存硬件记录，再编译和启动定位。硬件记录在仓库外的 `~/.config/real_car/hardware/car_3.yaml`，按登录用户和车号区分。若设置了 XDG_CONFIG_HOME，使用其下的 `real_car/hardware/`。文件权限 0600，记录车号和 `ports` 下各设备的 `usb_id`、`serial`、`baudrate`，不记 tty 编号。硬件记录在串口验证成功时保存，默认车号仍在编译成功后记住。之后直接运行 `./start.sh`。
+
+**已部署板卡升级或更换硬件**时，停止驱动，连接要登记的全部设备。以下以 car_2 为例，car_1 请替换车号。仅更新这些脚本不需要重新编译。
+
+```bash
+git pull --ff-only
+./setup_hardware.py --vehicle car_2 --auto-detect --check  # 可选，只预览
+./setup_hardware.py --vehicle car_2 --auto-detect          # 重新识别、应用并保存
+cat ~/.config/real_car/hardware/car_2.yaml
 ls -l /dev/fdilink_ahrs /dev/wheeltec_controller
 ```
 
-- 配置和预览自动检测与车辆型号、序列号匹配的设备。先用 fuser 检查占用，独占打开串口，按 921600 和 115200 各采样 3 秒，恢复原串口参数。只接收，不发送串口命令。打开串口及临时改变波特率可能影响其他程序，检测时请勿插拔。单独扫描会打开所有支持的 USB 串口（10c4:ea60、1a86:55d4、1a86:7523），请先断开无关转接器。
+- `--auto-detect` 只更新串口，不配置雷达网卡、不启动节点、不切换默认车号。已记住正确车号时可以省略 `--vehicle`。设备变更、补接底盘或修复损坏的本机记录时都用此命令。重新识别只保存本次确认的设备。只接外置 IMU 可以部署，只有底盘时拒绝登记。每台系统只有一份生效的 udev 规则，同一板卡切车需重新配置硬件。
+- 再次普通部署或运行 `./setup_hardware.py` 时优先核对本机记录。外置 IMU 不匹配、出现未登记的受支持串口或已登记的设备协议发生变化时停止，避免静默覆盖。已有车缺少本机记录时，启动兼容 car_1、car_2 旧 YAML 的串口字段及临时序列号环境变量。自动配置和已有本机记录不使用这些覆盖值。损坏或车号不符的本机文件不会回退到旧配置。
+- 首次扫描和换件会打开所有支持的 USB 串口（10c4:ea60、1a86:55d4、1a86:7523），请先断开无关转接器。脚本先用 fuser 检查占用，独占打开串口，按 921600 和 115200 各采样 3 秒，再恢复原串口参数。只接收，不发送串口命令。打开串口及临时改变波特率可能影响其他程序，检测时请勿插拔。
 - FDILink 按帧头、类型、长度、CRC8、CRC16、帧尾校验，WheelTec 按 24 字节反馈帧头尾和 BCC 校验。在对应波特率至少收到 5 个有效帧且没有另一协议的有效帧才确认。底盘反馈中的惯性数据属于 WheelTec 帧，不是外置 FDILink 数据。无数据、冲突、串口占用或协议与配置不符时停止，不猜测设备身份，也不自动改写车辆 YAML。
-- 新车先运行 `--detect-serial`，将识别出的 `usb_id` 和带引号的 `serial` 写入车辆 YAML。型号和序列号组合必须唯一。IMU_SERIAL、CHASSIS_SERIAL 临时覆盖序列号时，启动也要保持相同环境。
-- 只为本次连接且验证通过的设备写入 `/etc/udev/rules.d/70-real-car.rules`，权限为当前用户、dialout、0660。只接 IMU 可以部署，补接底盘后重新配置。若匹配的底盘不主动上报，先检查供电和数据线。仅测试定位时可断开底盘 USB 后重试。旧规则冲突时检查其他 udev 文件并重新插拔。单独配置硬件不记住车号。
+- 同一角色出现多个设备、缺少可靠序列号或 USB 型号与序列号组合重复时拒绝登记。只为当前已验证的设备生成 `/etc/udev/rules.d/70-real-car.rules`，权限为当前用户、dialout、0660。旧别名冲突时检查其他 udev 文件。写入或核验失败时保留原本机记录，并尝试恢复本脚本替换的规则。若底盘无反馈，请先检查供电和数据线。
 
 **定位只用外置 IMU。** 正常启动前按预期波特率对所需端口再采样 1.5 秒，`./start.sh --check` 与 `--plan-only` 不探测串口。默认定位和 `--plan` 不启动底盘。底盘驱动的 `/imu/data_raw` 与外置驱动的 `/imu` 分开。FAST-LIO2 启动时检查配置、唯一发布节点 `/ahrs_driver` 及帧名 `gyro_link`。运行中可用 `./check.sh` 在规划预览时复查，启动检查不持续拦截后加入的发布者。请勿把其他 IMU 重映射到 `/imu`。
 
-如需撤销，仅删除本脚本创建的 NetworkManager 连接和 `70-real-car.rules`，再运行 `sudo udevadm control --reload-rules` 并重新插拔串口。请先用 `nmcli connection show` 确认连接名，保留原有网络配置。
+如需撤销，仅删除本脚本创建的 NetworkManager 连接和 `70-real-car.rules`，再运行 `sudo udevadm control --reload-rules` 并重新插拔串口。如需清除本机登记，另行备份并移走对应车号的硬件记录。请先用 `nmcli connection show` 确认连接名，保留原有网络配置。
 
 ## 日常更新与编译
 

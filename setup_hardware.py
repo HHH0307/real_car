@@ -13,12 +13,13 @@ import sys
 import termios
 import uuid
 
-from scripts.vehicle import describe, select
-from scripts.serial_probe import LABELS, probe
+from scripts.vehicle import (USB_MODELS, describe, hardware_path, read_hardware,
+                             save_hardware, select, validate_ports)
+from scripts.serial_probe import LABELS, RATES, probe
 
 RULES = Path('/etc/udev/rules.d/70-real-car.rules')
 MARKER = '# Managed by real_car/setup_hardware.py'
-USB_IDS = [('10c4', 'ea60'), ('1a86', '55d4'), ('1a86', '7523')]
+USB_IDS = {tuple(model.split(':')) for model in USB_MODELS}
 TTY = 'ttyUSB[0-9]*|ttyACM[0-9]*|ttyCH343USB[0-9]*'
 
 
@@ -91,21 +92,25 @@ def detect_serial(devices):
         else:
             roles[role] = (pair, serial)
             print(f'{role}  usb_id="{":".join(pair)}"  serial="{serial}"')
+    if sorted(usb_devices()) != sorted(devices):
+        errors.append('检测期间串口发生变化')
     if not roles:
         errors.append('没有识别到可用串口')
     if len(set(roles.values())) != len(roles):
         errors.append('USB 型号与序列号重复，无法稳定区分')
     if errors:
-        raise ValueError('；'.join(errors))
+        raise ValueError('拒绝绑定：' + '；'.join(errors))
+    return {role: dict(usb_id=':'.join(pair), serial=serial, baudrate=RATES[role])
+            for role, (pair, serial) in roles.items()}
 
 
 def verify_serial(found, devices):
     if not found:
-        raise ValueError('未匹配车辆串口，先执行 --detect-serial 核对车辆 YAML')
+        raise ValueError('未匹配车辆串口，先执行 --detect-serial 核对本机设备')
     for alias, name in found.items():
         role = probe(name)
         if role != ROLES[alias]:
-            raise ValueError(f'{name} 检测为 {LABELS[role]}，拒绝绑定 {alias}，请核对接线和车辆 YAML')
+            raise ValueError(f'{name} 检测为 {LABELS[role]}，拒绝绑定 {alias}，请检查接线，更换设备后使用 --auto-detect')
     if sorted(usb_devices()) != sorted(devices):
         raise ValueError('检测期间串口发生变化，请重新配置')
 
@@ -207,12 +212,65 @@ def configure_network(iface, addr):
         raise
 
 
+def plan_hardware(name, devices, rediscover):
+    saved = None if rediscover else read_hardware(name)
+    if saved is None:
+        print('按数据协议自动识别本机串口')
+        ports = detect_serial(devices)
+        validate_ports(ports)
+    else:
+        print(f'按本机记录核验：{hardware_path(name)}')
+        ports = saved
+    serials = {alias: ports[role]['serial'] for alias, role in ROLES.items() if role in ports}
+    models = {alias: ports[role]['usb_id'] for alias, role in ROLES.items() if role in ports}
+    rules, found = serial_plan(serials, devices, os.getuid(), models)
+    if 'fdilink_ahrs' not in found:
+        raise ValueError('缺少已登记的外置 IMU，请检查接线，更换后用 --auto-detect')
+    if saved is not None:
+        extra = [tty for tty, pair, _ in devices if pair in USB_IDS and tty not in found.values()]
+        if extra:
+            raise ValueError(f'发现未登记串口 {extra}，请核实后用 --auto-detect')
+        verify_serial(found, devices)
+    return ports, rules, found
+
+
+def activate(name, ports, rules, found, stale, devices):
+    previous = RULES.read_text() if RULES.exists() else None
+    if RULES.is_symlink() or (previous is not None and not previous.startswith(MARKER + '\n')):
+        raise ValueError('已有其他来源的 udev 规则，拒绝覆盖')
+    if sorted(usb_devices()) != sorted(devices):
+        raise ValueError('设备已变化，停止配置')
+    try:
+        configure_serial(rules, found, stale)
+        for alias in ROLES:
+            path = Path('/dev') / alias
+            if (path.exists() or path.is_symlink()) and path.resolve().name != found.get(alias):
+                raise ValueError(f'{path} 仍有冲突，请检查其他 udev 规则并重新插拔')
+        if sorted(usb_devices()) != sorted(devices):
+            raise ValueError('配置期间串口发生变化')
+        save_hardware(name, ports)
+    except (Exception, KeyboardInterrupt):
+        # Only restore our own generated file, never overwrite concurrent edits.
+        if previous != rules and RULES.exists() and RULES.read_text() == rules:
+            if previous is None:
+                apply('unlink', str(RULES))
+            else:
+                apply('install', '-m', '0644', '/dev/stdin', str(RULES), text=previous)
+            apply('udevadm', 'control', '--reload-rules')
+            for tty in stale | set(found.values()):
+                apply('udevadm', 'trigger', '--settle', '--action=change', '--subsystem-match=tty',
+                      '--sysname-match=' + tty)
+        raise
+    print(f'硬件记录已保存：{hardware_path(name)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='只预览配置，不写入系统')
-    parser.add_argument('--require-imu', action='store_true', help='部署时要求 IMU 已连接')
+    parser.add_argument('--require-imu', action='store_true', help='兼容部署参数，保存配置始终要求外置 IMU')
     parser.add_argument('--vehicle', help='车辆编号，例如 2 或 car_2')
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--auto-detect', action='store_true', help='重新识别并保存当前串口，更新 udev，不改网口')
     mode.add_argument('--detect-serial', action='store_true', help='按协议识别支持的 USB 串口，不写配置')
     mode.add_argument('--list-serial', action='store_true', help='只枚举 USB 串口，不配置设备')
     args = parser.parse_args()
@@ -229,24 +287,23 @@ def main():
     lidar = cfg['lidar']
     if not args.check and os.geteuid() == 0:
         raise ValueError('请用普通用户运行，脚本按需使用 sudo')
-    serials = {'fdilink_ahrs': os.getenv('IMU_SERIAL', cfg['imu']['serial']),
-               'wheeltec_controller': os.getenv('CHASSIS_SERIAL', cfg['chassis']['serial'])}
-    models = {'fdilink_ahrs': cfg['imu']['usb_id'], 'wheeltec_controller': cfg['chassis']['usb_id']}
-    rules, found = serial_plan(serials, devices, os.getuid(), models)
-    if args.require_imu and 'fdilink_ahrs' not in found:
-        raise ValueError('未匹配 IMU，请用 --detect-serial 核对型号、序列号和车辆 YAML，或用 --build 仅编译')
-    verify_serial(found, devices)
+    name = cfg['vehicle']['name']
+    ports, rules, found = plan_hardware(name, devices, args.auto_detect)
     if RULES.is_symlink() or (RULES.exists() and not RULES.read_text().startswith(MARKER + '\n')):
         raise ValueError(f'{RULES} 不是本脚本生成的文件，拒绝覆盖')
     # Re-trigger stale aliases only for rules managed by this script.
     stale = set()
-    for alias in serials:
+    for alias in ROLES:
         path = Path('/dev') / alias
         if path.exists() and path.resolve().name != found.get(alias):
             if not RULES.exists() or not path.is_symlink() or path.resolve().name not in {x[0] for x in devices}:
                 raise ValueError(f'{path} 已指向其他设备，请检查旧规则和序列号')
             stale.add(path.resolve().name)
             print(f'注意：{path} 旧绑定不匹配，更新规则后将重新核验')
+    if args.auto_detect:
+        if not args.check:
+            activate(name, ports, rules, found, stale, devices)
+        return
     sensor = IPv4Address(lidar['device_ip'])
     iface = os.getenv('LIDAR_IFACE', lidar['interface'])
     host = os.getenv('LIDAR_HOST_IP', lidar['host_ip'])
@@ -264,12 +321,8 @@ def main():
         raise ValueError('串口已变更，拒绝写入配置')
     if create:
         configure_network(iface, addr)
-    configure_serial(rules, found, stale)
-    for alias in serials:
-        path = Path('/dev') / alias
-        if path.exists() and path.resolve().name != found.get(alias):
-            raise ValueError(f'{path} 仍有冲突，请检查其他 udev 规则并重新插拔')
-    print('硬件配置完成。只为本次协议验证通过的设备写入规则，补接设备后请重新配置。')
+    activate(name, ports, rules, found, stale, devices)
+    print('硬件配置完成。只为本次协议验证通过的设备写入规则，补接设备后请用 --auto-detect。')
 
 
 if __name__ == '__main__':

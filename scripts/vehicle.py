@@ -27,6 +27,76 @@ def remember(name):
     os.replace(tmp.name, STATE)
 
 
+BAUD = {'imu': 921600, 'chassis': 115200}
+USB_MODELS = ('10c4:ea60', '1a86:55d4', '1a86:7523')
+
+
+def validate_ports(ports, legacy=False):
+    if not isinstance(ports, dict) or 'imu' not in ports or set(ports) - BAUD.keys():
+        raise ValueError('需要唯一的外置 IMU，可选一台底盘')
+    identities = set()
+    for role, item in ports.items():
+        if not isinstance(item, dict) or item.get('usb_id') not in USB_MODELS:
+            raise ValueError(f'{role} 的 USB 型号不支持')
+        serial = item.get('serial')
+        if not isinstance(serial, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,128}', serial):
+            raise ValueError(f'{role} 序列号无效')
+        if not legacy and item.get('baudrate') != BAUD[role]:
+            raise ValueError(f'{role} 波特率错误')
+        identity = (item['usb_id'], serial)
+        if identity in identities:
+            raise ValueError('两路 USB 型号与序列号组合重复')
+        identities.add(identity)
+
+
+def hardware_path(name):
+    return STATE.parent / 'hardware' / (vehicle_name(name) + '.yaml')
+
+
+def read_hardware(name):
+    path = hardware_path(name)
+    if not path.exists() and not path.is_symlink():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text())
+        if not isinstance(data, dict) or data.get('vehicle') != name:
+            raise ValueError('硬件记录与车号不符')
+        validate_ports(data.get('ports'))
+        return data['ports']
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f'{path} 无效，请核实后用 --auto-detect 重新识别：{exc}') from exc
+
+
+def save_hardware(name, ports):
+    validate_ports(ports)
+    path = hardware_path(name)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False)
+    try:
+        with tmp:
+            yaml.safe_dump(dict(vehicle=name, ports=ports), tmp, sort_keys=False)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def startup_ports(cfg):
+    name = cfg['vehicle']['name']
+    local = read_hardware(name)
+    if local is not None:
+        return local
+    # Upgrade path for cars already commissioned with the previous script.
+    ports = {role: dict(cfg[role]) for role in BAUD if role in cfg}
+    if ports:
+        for role, item in ports.items():
+            item['serial'] = os.getenv(role.upper() + '_SERIAL', item['serial'])
+        validate_ports(ports, legacy=True)
+        print('尚无本机串口记录，使用旧版车辆配置并核验协议。建议运行 --auto-detect')
+    return ports
+
+
 def load(choice=None):
     if choice is None:
         choice = STATE.read_text().strip() if STATE.exists() else 'car_1'
@@ -53,14 +123,11 @@ def load(choice=None):
         ports = [lidar[k] for k in ('msop_port', 'difop_port')]
         if any(type(p) is not int or not 1 <= p <= 65535 for p in ports) or ports[0] == ports[1]:
             raise ValueError('雷达 UDP 端口必须是 1 到 65535 内不同的整数')
-        for role, default in [('imu', '1a86:55d4'), ('chassis', '10c4:ea60')]:
-            model = cfg[role].setdefault('usb_id', default)
-            if model not in ('10c4:ea60', '1a86:55d4', '1a86:7523'):
-                raise ValueError(f'{role}.usb_id 必须为支持的 USB VID:PID')
-        serials = [cfg[k]['serial'] for k in ('imu', 'chassis')]
-        if any(not isinstance(s, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,128}', s)
-               for s in serials) or (serials[0] == serials[1] and cfg['imu']['usb_id'] == cfg['chassis']['usb_id']):
-            raise ValueError('两路 USB 型号与序列号组合必须不同，数字序列号请加引号')
+        # Legacy profiles remain usable on already commissioned boards.
+        if 'imu' in cfg or 'chassis' in cfg:
+            for role, default in [('imu', '1a86:55d4'), ('chassis', '10c4:ea60')]:
+                cfg[role].setdefault('usb_id', default)
+            validate_ports({role: cfg[role] for role in BAUD}, legacy=True)
         filename = cfg['fastlio']['config']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]+\.yaml', filename):
             raise ValueError('fastlio.config 请填写 YAML 文件名')

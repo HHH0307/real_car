@@ -1,4 +1,4 @@
-# 雷达地址按车号分配，串口和定位标定暂沿用第一辆车，部署前请核实
+# 雷达地址按车号分配，串口由板卡识别，定位标定部署前请核实
 vehicle:
   name: car_3
   robot_id: 3
@@ -10,13 +10,6 @@ lidar:
   host_ip: 192.168.1.104
   msop_port: 2368
   difop_port: 2369
-
-imu:
-  usb_id: "1a86:55d4"
-  serial: "0003"
-chassis:
-  usb_id: "10c4:ea60"
-  serial: "0002"
 
 fastlio:
   config: c16_n100_25cm.yaml

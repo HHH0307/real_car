@@ -208,6 +208,9 @@ private:
   bool initialized_;
   bool lookahead_point_update_;
   bool preview_only_ = false;
+  double state_stamp_ = 0;
+  bool state_blocked_ = false;
+  bool StateExpired();
   double marker_timeout_ = 2.5;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr preview_marker_;
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr validity_pub_;

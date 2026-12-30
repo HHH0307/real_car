@@ -1,5 +1,6 @@
 """ROS 2 Humble. LSLidar C16 at 20 Hz, end-stamped XYZIRT, time in seconds."""
 import struct
+import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -10,7 +11,10 @@ class Adapter(Node):
         super().__init__('c16_time_adapter')
         self.end = None
         self.sent = self.dropped = 0
-        self.pub = self.create_publisher(PointCloud2, '/fastlio/points', 2)
+        self.last_callback = None
+        # FAST-LIO2 subscribes with SensorDataQoS. Avoid waiting for reliable
+        # acknowledgements from a slow auxiliary subscriber such as rosbag.
+        self.pub = self.create_publisher(PointCloud2, '/fastlio/points', qos_profile_sensor_data)
         self.sub = self.create_subscription(PointCloud2, '/cx/lslidar_point_cloud',
                                             self.receive, qos_profile_sensor_data)
         self.get_logger().info('Waiting for C16 20 Hz. First frame establishes the boundary.')
@@ -23,7 +27,15 @@ class Adapter(Node):
     def receive(self, msg):
         stamp = msg.header.stamp
         end = stamp.sec * 1000000000 + stamp.nanosec
+        arrival = time.monotonic()
         start = self.end
+        if start is not None and self.last_callback is not None:
+            gap = arrival - self.last_callback
+            if gap > 0.2 or end - start > 200_000_000:
+                self.get_logger().warning(
+                    f'C16 callback gap={gap:.3f}s stamp gap={(end-start)/1e9:.3f}s '
+                    f'sent={self.sent} skipped={self.dropped}')
+        self.last_callback = arrival
         if end <= 0 or (start is not None and end <= start):
             self.end = None
             self.reject('invalid or non-increasing time, resetting boundary')
@@ -52,7 +64,11 @@ class Adapter(Node):
             self.reject(f'point times {first:.6f}..{last:.6f} s, interval {dt:.6f} s')
             return
         stamp.sec, stamp.nanosec = divmod(start, 1000000000)
+        before = time.monotonic()
         self.pub.publish(msg)
+        elapsed = time.monotonic() - before
+        if elapsed > 0.1:
+            self.get_logger().warning(f'/fastlio/points publish took {elapsed:.3f}s')
         self.sent += 1
         if self.sent == 1 or self.sent % 100 == 0:
             self.get_logger().info(f'sent={self.sent} skipped={self.dropped} '

@@ -280,8 +280,31 @@ void lasermap_fov_segment()
     kdtree_delete_time = omp_get_wtime() - delete_begin;
 }
 
+// C16/N100 only. Callbacks run on the single-threaded mapping executor.
+// Never resume integration across a broken time base in the existing map.
+bool guard_c16 = false, localization_fault = false;
+
+void stop_mapping(const char *reason, double value)
+{
+    localization_fault = true;
+    lidar_buffer.clear();
+    time_buffer.clear();
+    imu_buffer.clear();
+    lidar_pushed = false;
+    RCLCPP_ERROR(rclcpp::get_logger("laser_mapping"),
+                 "Localization locked: %s (%.6f); stop and restart the whole preview at rest",
+                 reason, value);
+}
+
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg) 
 {
+    if (localization_fault) return;
+    if (guard_c16 && !is_first_lidar)
+    {
+        const double dt = get_time_sec(msg->header.stamp) - last_timestamp_lidar;
+        if (dt <= 0 || dt > 0.5) return stop_mapping("C16 stamp gap (s)", dt);
+        if (lidar_buffer.size() >= 20) return stop_mapping("IMU starvation, scans queued", lidar_buffer.size());
+    }
     mtx_buffer.lock();
     scan_count ++;
     double cur_time = get_time_sec(msg->header.stamp);
@@ -290,6 +313,8 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     {
         std::cerr << "lidar loop back, clear buffer" << std::endl;
         lidar_buffer.clear();
+        time_buffer.clear();
+        lidar_pushed = false;
     }
     if (is_first_lidar)
     {
@@ -318,6 +343,8 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     {
         std::cerr << "lidar loop back, clear buffer" << std::endl;
         lidar_buffer.clear();
+        time_buffer.clear();
+        lidar_pushed = false;
     }
     if(is_first_lidar)
     {
@@ -349,6 +376,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
 
 void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
 {
+    if (localization_fault) return;
     publish_count ++;
     // cout<<"IMU got at: "<<msg_in->header.stamp.toSec()<<endl;
     sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
@@ -362,6 +390,17 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
     }
 
     double timestamp = get_time_sec(msg->header.stamp);
+    if (guard_c16)
+    {
+        const double dt = timestamp - last_timestamp_imu;
+        if (!flg_first_scan && (dt < 0 || dt > 0.1))
+            return stop_mapping("N100 stamp gap (s)", dt);
+        if (imu_buffer.size() >= 800)
+        {
+            if (!flg_first_scan) return stop_mapping("C16 starvation, IMUs queued", imu_buffer.size());
+            imu_buffer.pop_front(); // IMU may start well before the first scan.
+        }
+    }
 
     mtx_buffer.lock();
 
@@ -926,7 +965,8 @@ public:
         {
             sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
         }
-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
+        guard_c16 = lid_topic == "/fastlio/points" && imu_topic == "/imu";
+        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, guard_c16 ? 200 : 10, imu_cbk);
         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);
@@ -955,10 +995,20 @@ public:
     }
 
 private:
+    Eigen::Vector3d last_safe_position_ = Eigen::Vector3d::Zero();
+
     void timer_callback()
     {
         if(sync_packages(Measures))
         {
+            if (guard_c16)
+            {
+                const double age = now().seconds() - Measures.lidar_end_time;
+                if (age > 0.5 || age < -0.1) return stop_mapping("scan age (s)", age);
+                if (Measures.imu.empty() ||
+                    Measures.lidar_end_time - get_time_sec(Measures.imu.back()->header.stamp) > 0.1)
+                    return stop_mapping("missing IMU coverage at scan end", Measures.imu.size());
+            }
             if (flg_first_scan)
             {
                 first_lidar_time = Measures.lidar_beg_time;
@@ -1060,6 +1110,14 @@ private:
 
             double t_update_end = omp_get_wtime();
 
+            if (guard_c16)
+            {
+                const double step = (state_point.pos - last_safe_position_).norm();
+                if (!std::isfinite(step) || step > 2.0 || std::abs(state_point.pos.z()) > 10.0 ||
+                    !state_point.rot.coeffs().allFinite())
+                    return stop_mapping("invalid pose or step (m)", step);
+                last_safe_position_ = state_point.pos;
+            }
             /******* Publish odometry *******/
             publish_odometry(pubOdomAftMapped_, tf_broadcaster_);
 

@@ -559,8 +559,23 @@ void SensorCoveragePlanner3D::ExplorationStartCallback(const std_msgs::msg::Bool
   }
 }
 
+bool SensorCoveragePlanner3D::StateExpired()
+{
+  const double age = now().seconds() - state_stamp_;
+  return state_blocked_ || (preview_only_ && (age > 1.0 || age < -0.1));
+}
+
 void SensorCoveragePlanner3D::StateEstimationCallback(const nav_msgs::msg::Odometry::ConstSharedPtr state_estimation_msg) {
-  robot_position_ = state_estimation_msg->pose.pose.position;
+  const auto& p = state_estimation_msg->pose.pose.position;
+  state_stamp_ = rclcpp::Time(state_estimation_msg->header.stamp).seconds();
+  state_blocked_ = !grid_world_->ContainsRobot(p);
+  if (StateExpired()) {
+    keypose_cloud_update_ = false;
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                         "Planning suspended: outside grid or stale localization");
+    return;
+  }
+  robot_position_ = p;
   if (std::abs(initial_position_.x()) < 0.01 && std::abs(initial_position_.y()) < 0.01 && std::abs(initial_position_.z()) < 0.01) 
   {
     initial_position_.x() = robot_position_.x;
@@ -583,7 +598,7 @@ void SensorCoveragePlanner3D::StateEstimationCallback(const nav_msgs::msg::Odome
 }
 
 void SensorCoveragePlanner3D::RegisteredScanCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr registered_scan_msg) {
-  if (!initialized_) {
+  if (!initialized_ || StateExpired()) {
     return;
   }
   pcl::PointCloud<pcl::PointXYZ>::Ptr registered_scan_tmp(new pcl::PointCloud<pcl::PointXYZ>());
@@ -1015,7 +1030,8 @@ int SensorCoveragePlanner3D::UpdateViewPoints() {
   viewpoint_manager_->robot_statu_ = robot_statu_;
   viewpoint_manager_->last_isglobal_tsp_ = last_isglobal_tsp_;
   int cell_index = grid_world_->GetCellInd(robot_position_.x, robot_position_.y, robot_position_.z);
-  viewpoint_manager_->robot_cell_statu = grid_world_->GetCellStatus_world(cell_index);
+  if (!grid_world_->TryCellStatus(cell_index, viewpoint_manager_->robot_cell_statu))
+    return -1;
 
   viewpoint_manager_->CheckViewPointCollision(collision_cloud_->cloud_);
   viewpoint_manager_->CheckViewPointLineOfSight();
@@ -2821,6 +2837,11 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
   
   RCLCPP_DEBUG(this->get_logger(), "++++++++++++++++++++++++++++++ start ++++++++++++++++++++++++++++++");
   
+  if (StateExpired()) {
+    keypose_cloud_update_ = false;
+    if (preview_only_) PublishPreview({}, {}, false);
+    return;
+  }
   if (preview_only_ && !keypose_cloud_update_) {
     PublishPreview({}, {}, false);
     return;
@@ -2835,6 +2856,10 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     update_representation_timer.Start();
     UpdateGlobalRepresentation();  
     int viewpoint_candidate_count = UpdateViewPoints();
+    if (viewpoint_candidate_count < 0) {
+      if (preview_only_) PublishPreview({}, {}, false);
+      return;
+    }
     RCLCPP_DEBUG(get_logger(), "cycle candidates=%d finished=%d", viewpoint_candidate_count,
                  exploration_finished_);
     if (viewpoint_candidate_count == 0)
@@ -2942,7 +2967,8 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
 
     if (preview_only_)
     {
-      PublishPreview(global_path, local_path_sort);
+      if (StateExpired()) PublishPreview({}, {}, false);
+      else PublishPreview(global_path, local_path_sort);
     }
     else if (robot_statu_ == grid_world_ns::RobotStatus::Far_planner)
     {

@@ -768,7 +768,8 @@ public:
                               std::vector<int>& neighbor_indices);  //得到给定位置的   邻接单元ID
     void GetExploringCellIndices(std::vector<int>& exploring_cell_indices);  //得到探索单元的ID
     CellStatus GetCellStatus(int cell_ind);  //得到单元状态
-    CellStatus GetCellStatus_world(int cell_ind);  //得到单元状态
+    bool TryCellStatus(int cell_ind, CellStatus& status) const;
+    bool ContainsRobot(const geometry_msgs::msg::Point& p) const;
     void SetCellStatus(int cell_ind, CellStatus status);  //设置单元状态
     geometry_msgs::msg::Point GetCellPosition(int cell_ind); //得到给定单元ID的 位置
     void SetCellRobotPosition(int cell_ind, const geometry_msgs::msg::Point& robot_position);  //设置单元机器人位置

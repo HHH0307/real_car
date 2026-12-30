@@ -69,10 +69,16 @@ def run(node, args, stream):
         db.close()
         if {name for _, name, _ in rows} != set(sources):
             raise ValueError('缺少定位或点云输入')
+        # Rebase both streams by the same constant, preserving original latency,
+        # order, exact stamp pairing and outages for the live freshness guards.
+        offset = node.get_clock().now().nanoseconds - first
         start = time.monotonic()
         for stamp, name, data in rows:
             spin(start + (stamp - first)*1e-9)
-            pubs[name].publish(deserialize_message(data, sources[name]))
+            msg = deserialize_message(data, sources[name])
+            h = msg.header.stamp
+            h.sec, h.nanosec = divmod(h.sec * 10**9 + h.nanosec + offset, 10**9)
+            pubs[name].publish(msg)
         spin(start + (last - first)*1e-9 + .1)
         assert not any(t.endswith('/cmd_vel') for t, _ in node.get_topic_names_and_types())
         print('输入', len(rows), '输出', counts)

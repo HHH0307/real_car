@@ -46,6 +46,9 @@ def run(node):
         raise RuntimeError('本机 ROS 域 179 已被占用，停止测试')
     odom_pub = node.create_publisher(Odometry, '/Odometry', 10)
     scan_pub = node.create_publisher(PointCloud2, '/cloud_registered', 10)
+    # Bypass the bridge only in this isolated test to exercise TARE's own guard.
+    direct = node.create_publisher(Odometry, '/robot_2/state_estimation_at_scan', 5)
+    direct_scan = node.create_publisher(PointCloud2, '/robot_2/registered_scan', 5)
     odom = Odometry()
     odom.header.frame_id = 'camera_init'
     odom.child_frame_id = 'body'
@@ -105,6 +108,43 @@ def run(node):
             assert not seen['preview/way_point'] and not paths['preview/path_map']
             assert paths['preview/global_path'] or paths['preview/local_path']
         assert abs(seen['valid_goals'] - seen['preview/way_point']) <= 1
+
+        def spin(seconds):
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                rclpy.spin_once(node, timeout_sec=.01)
+                assert proc.poll() is None, '异常输入导致预览退出'
+
+        def pair(x, delay=0):
+            stamp = node.get_clock().now().nanoseconds - delay
+            odom.header.stamp.sec, odom.header.stamp.nanosec = divmod(stamp, 10**9)
+            cloud.header.stamp = odom.header.stamp
+            odom.pose.pose.position.x = x
+            odom_pub.publish(odom)
+            scan_pub.publish(cloud)
+            spin(.1)
+
+        spin(.1)
+        accepted = seen['state_estimation']
+        pair(1.7, 700_000_000)  # delayed
+        pair(43.)              # fresh, inside grid but impossible displacement
+        pair(1.7)              # no implicit recovery into an old map
+        spin(1.5)
+        assert seen['state_estimation'] == accepted
+        assert direct.get_subscription_count() and direct_scan.get_subscription_count()
+        # Simulate the recorded out-of-grid pose even though the bridge locked.
+        odom.header.frame_id = cloud.header.frame_id = 'robot_2/map'
+        goals, beats = seen['valid_goals'], seen['preview/waypoint_valid']
+        for x, z in [(532.66, -443.56), (0., 61.5), (float('nan'), 0.)]:
+            for _ in range(12):
+                odom.header.stamp = cloud.header.stamp = node.get_clock().now().to_msg()
+                odom.pose.pose.position.x = x
+                odom.pose.pose.position.z = z
+                direct.publish(odom)
+                direct_scan.publish(cloud)
+                spin(.1)
+        assert seen['preview/waypoint_valid'] >= beats + 2 and seen['valid_goals'] == goals
+        print('延迟、定位跳变锁定、越界及非有限位置保护通过')
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGINT)

@@ -213,6 +213,10 @@ void GridWorld::UpdateNeighborCells(const geometry_msgs::msg::Point& robot_posit
     subspaces_world_->SetOrigin(Eigen::Vector3d(origin_.x, origin_.y, origin_.z)); // 新增
 
     int robot_id = GetCellInd(robot_position.x, robot_position.y, robot_position.z);// 新增
+    if (robot_id < 0) {
+      initialized_ = false;
+      return;
+    }
     //更新此单元的  状态    为已探索。
     subspaces_->GetCell(robot_id).SetStatus(CellStatus::COVERED); // 新增
     subspaces_local_->GetCell(robot_id).SetStatus(CellStatus::COVERED); // 新增
@@ -566,10 +570,20 @@ CellStatus GridWorld::GetCellStatus(int cell_ind)
   MY_ASSERT(subspaces_->InRange(cell_ind));
   return subspaces_local_->GetCell(cell_ind).GetStatus();
 }
-CellStatus GridWorld::GetCellStatus_world(int cell_ind)
+bool GridWorld::TryCellStatus(int cell_ind, CellStatus& status) const
 {
-  MY_ASSERT(subspaces_->InRange(cell_ind));
-  return subspaces_->GetCell(cell_ind).GetStatus();
+  if (!subspaces_->InRange(cell_ind)) return false;
+  status = subspaces_->GetCell(cell_ind).GetStatus();
+  return true;
+}
+
+bool GridWorld::ContainsRobot(const geometry_msgs::msg::Point& p) const
+{
+  // Same fixed origin as UpdateNeighborCells, including before the first scan.
+  // Reject NaN, infinity and large values before Pos2Sub casts them to int.
+  return std::abs(p.x) < kRowNum * kCellSize / 2 &&
+         std::abs(p.y) < kColNum * kCellSize / 2 &&
+         std::abs(p.z) < kLevelNum * kCellHeight / 2;
 }
 
 void GridWorld::SetCellStatus(int cell_ind, grid_world_ns::CellStatus status)

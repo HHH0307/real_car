@@ -1,4 +1,4 @@
-# 雷达地址按车号分配，串口和定位标定暂沿用第一辆车，部署前请核实
+# 雷达地址按车号分配，两路均为 CP210x，按序列号与数据协议区分，定位标定需单独核实
 vehicle:
   name: car_2
   robot_id: 2
@@ -12,7 +12,7 @@ lidar:
   difop_port: 2369
 
 imu:
-  usb_id: "1a86:55d4"
+  usb_id: "10c4:ea60"
   serial: "0003"
 chassis:
   usb_id: "10c4:ea60"

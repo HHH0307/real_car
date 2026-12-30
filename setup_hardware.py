@@ -10,9 +10,11 @@ import re
 import shutil
 import subprocess
 import sys
+import termios
 import uuid
 
 from scripts.vehicle import describe, select
+from scripts.serial_probe import LABELS, probe
 
 RULES = Path('/etc/udev/rules.d/70-real-car.rules')
 MARKER = '# Managed by real_car/setup_hardware.py'
@@ -52,6 +54,8 @@ def serial_plan(serials, devices, uid, models=None):
         if matches:
             found[alias] = matches[0]
         print(f'/dev/{alias} ← {serial}，{matches[0] if matches else "未连接或未识别"}')
+        if not matches:
+            continue  # Never pre-authorize an adapter that has not supplied protocol data.
         vendor, product = expected
         lines.append(
                 f'SUBSYSTEM=="tty", KERNEL=="{TTY}", ATTRS{{idVendor}}=="{vendor}", '
@@ -70,6 +74,40 @@ def usb_devices():
                 serial = parent / 'serial'
                 yield tty.name, pair, serial.read_text().strip() if serial.is_file() else ''
                 break
+
+
+ROLES = {'fdilink_ahrs': 'imu', 'wheeltec_controller': 'chassis'}
+
+
+def detect_serial(devices):
+    roles = {}
+    errors = []
+    for name, pair, serial in devices:
+        if pair not in USB_IDS:
+            continue
+        role = probe(name)
+        if role not in ROLES.values() or not serial or role in roles:
+            errors.append(f'{name} 协议不明确、缺少序列号或同类设备重复')
+        else:
+            roles[role] = (pair, serial)
+            print(f'{role}  usb_id="{":".join(pair)}"  serial="{serial}"')
+    if not roles:
+        errors.append('没有识别到可用串口')
+    if len(set(roles.values())) != len(roles):
+        errors.append('USB 型号与序列号重复，无法稳定区分')
+    if errors:
+        raise ValueError('；'.join(errors))
+
+
+def verify_serial(found, devices):
+    if not found:
+        raise ValueError('未匹配车辆串口，先执行 --detect-serial 核对车辆 YAML')
+    for alias, name in found.items():
+        role = probe(name)
+        if role != ROLES[alias]:
+            raise ValueError(f'{name} 检测为 {LABELS[role]}，拒绝绑定 {alias}，请核对接线和车辆 YAML')
+    if sorted(usb_devices()) != sorted(devices):
+        raise ValueError('检测期间串口发生变化，请重新配置')
 
 
 def configure_serial(rules, found, stale=()):
@@ -174,12 +212,17 @@ def main():
     parser.add_argument('--check', action='store_true', help='只预览配置，不写入系统')
     parser.add_argument('--require-imu', action='store_true', help='部署时要求 IMU 已连接')
     parser.add_argument('--vehicle', help='车辆编号，例如 2 或 car_2')
-    parser.add_argument('--list-serial', action='store_true', help='只枚举 USB 串口，不配置设备')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--detect-serial', action='store_true', help='按协议识别支持的 USB 串口，不写配置')
+    mode.add_argument('--list-serial', action='store_true', help='只枚举 USB 串口，不配置设备')
     args = parser.parse_args()
     devices = list(usb_devices())
     for tty, pair, serial in devices:
         print(f'{tty} {":".join(pair)} 序列号 {serial or "无"}')
     if args.list_serial:
+        return
+    if args.detect_serial:
+        detect_serial(devices)
         return
     cfg = select(args.vehicle)
     describe(cfg)
@@ -191,7 +234,8 @@ def main():
     models = {'fdilink_ahrs': cfg['imu']['usb_id'], 'wheeltec_controller': cfg['chassis']['usb_id']}
     rules, found = serial_plan(serials, devices, os.getuid(), models)
     if args.require_imu and 'fdilink_ahrs' not in found:
-        raise ValueError('未识别到 IMU，请检查接线和 IMU_SERIAL，或用 --build 仅编译')
+        raise ValueError('未匹配 IMU，请用 --detect-serial 核对型号、序列号和车辆 YAML，或用 --build 仅编译')
+    verify_serial(found, devices)
     if RULES.is_symlink() or (RULES.exists() and not RULES.read_text().startswith(MARKER + '\n')):
         raise ValueError(f'{RULES} 不是本脚本生成的文件，拒绝覆盖')
     # Re-trigger stale aliases only for rules managed by this script.
@@ -216,6 +260,8 @@ def main():
             raise ValueError(f'{iface} 未由 NetworkManager 管理，请先手动配置静态地址')
     if args.check:
         return
+    if sorted(usb_devices()) != sorted(devices):
+        raise ValueError('串口已变更，拒绝写入配置')
     if create:
         configure_network(iface, addr)
     configure_serial(rules, found, stale)
@@ -223,12 +269,12 @@ def main():
         path = Path('/dev') / alias
         if path.exists() and path.resolve().name != found.get(alias):
             raise ValueError(f'{path} 仍有冲突，请检查其他 udev 规则并重新插拔')
-    print('硬件配置完成。未连接的串口将在插入匹配设备后应用规则。')
+    print('硬件配置完成。只为本次协议验证通过的设备写入规则，补接设备后请重新配置。')
 
 
 if __name__ == '__main__':
     try:
         os.environ['LC_ALL'] = 'C'
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, termios.error, subprocess.SubprocessError) as exc:
         sys.exit(f'硬件配置失败：{exc}')

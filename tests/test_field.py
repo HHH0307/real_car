@@ -17,7 +17,7 @@ class FieldTests(unittest.TestCase):
             sample.stamps.extend([10, 20])
             sample.last = time.monotonic()
             sample.first = sample.last - 0.1
-            sample.frame = 'camera_init'
+            sample.frame = 'gyro_link' if topic == '/imu' else 'camera_init'
             sample.child = 'body'
             if topic.startswith('/robot_3/'):
                 sample.frame = 'robot_3/map'
@@ -27,13 +27,19 @@ class FieldTests(unittest.TestCase):
                 sample.frame = 'robot_3/vehicle'
             self.samples[topic] = sample
         self.node = Mock()
-        self.node.get_publishers_info_by_topic.return_value = [SimpleNamespace(node_name='publisher')]
+        self.node.get_publishers_info_by_topic.return_value = [SimpleNamespace(node_namespace='/', node_name='ahrs_driver')]
         self.node.get_topic_names_and_types.return_value = []
         self.out = StringIO()
 
     def report(self, tf=True):
         with redirect_stdout(self.out):
             return field.report('robot_3', self.samples, self.node, lambda a, b: tf)
+
+    def test_onboard_imu_rejected(self):
+        self.node.get_publishers_info_by_topic.return_value = [
+            SimpleNamespace(node_name='wheeltec', node_namespace='/')]
+        self.assertEqual(self.report(), 1)
+        self.assertIn('外置 /ahrs_driver', self.out.getvalue())
 
     def test_vehicle_topics(self):
         self.assertIn('/robot_3/preview/path_map', self.samples)

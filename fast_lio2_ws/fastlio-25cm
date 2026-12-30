@@ -17,7 +17,7 @@ export FASTLIO_BIN="$(ros2 pkg prefix fast_lio)/lib/fast_lio/fastlio_mapping"
 exec 9>"$ws/.fastlio.lock"
 flock -n 9 || { echo 'fastlio 已在运行，请勿重复启动。' >&2; exit 1; }
 exec /usr/bin/python3 - "${1:-start}" <<'PY'
-import os, sys, time
+import os, sys, time, yaml
 from pathlib import Path
 import rclpy
 from rclpy.qos import qos_profile_sensor_data
@@ -28,13 +28,21 @@ from launch.actions import ExecuteProcess, Shutdown
 ws = Path.cwd()
 cfg = ws / 'config' / os.environ['REAL_CAR_FASTLIO_CONFIG']
 print(f'FAST-LIO2 配置文件 {cfg}', flush=True)
+params = yaml.safe_load(cfg.read_text())['/laser_mapping']['ros__parameters']
+if params['common']['imu_topic'] != '/imu':
+    raise SystemExit('实车 FAST-LIO2 仅允许使用外置 IMU 话题 /imu')
 rclpy.init()
 node = rclpy.create_node('fastlio_input_probe')
 try:
     topics = {'/cx/lslidar_point_cloud': PointCloud2, '/imu': Imu}
     seen = set()
+    def receive(topic, msg):
+        if topic == '/imu' and msg.header.frame_id != 'gyro_link':
+            raise SystemExit(f'外置 /imu 坐标系异常：{msg.header.frame_id}，停止建图')
+        seen.add(topic)
+
     for topic, kind in topics.items():
-        node.create_subscription(kind, topic, lambda msg, t=topic: seen.add(t), qos_profile_sensor_data)
+        node.create_subscription(kind, topic, lambda msg, t=topic: receive(t, msg), qos_profile_sensor_data)
     start = time.monotonic()
     while time.monotonic() - start < 20:
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -46,7 +54,10 @@ try:
     missing = topics.keys() - seen
     if missing:
         raise SystemExit('未收到 ' + ', '.join(sorted(missing)) + '，请先启动 lslidar 和 imu，并核对 ROS_DOMAIN_ID。')
-    print('已收到 C16 点云和 IMU 消息。', flush=True)
+    sources = [(p.node_namespace, p.node_name) for p in node.get_publishers_info_by_topic('/imu')]
+    if sources != [('/', 'ahrs_driver')]:
+        raise SystemExit(f'/imu 应仅由外置 /ahrs_driver 发布，当前为 {sources}，停止建图')
+    print('已收到 C16 点云和外置 IMU 消息。', flush=True)
 finally:
     node.destroy_node()
     rclpy.shutdown()

@@ -9,6 +9,9 @@ import subprocess
 import sys
 import time
 import tempfile
+import termios
+
+from .serial_probe import probe
 
 import yaml
 
@@ -52,7 +55,7 @@ def check(args, commands, cfg):
         'fast_lio2_ws/install/fast_lio/lib/fast_lio/fastlio_mapping',
     ]
     ports = ['/dev/fdilink_ahrs']
-    tools = ['flock']
+    tools = ['flock'] if args.plan_only else ['flock', 'fuser']
     if args.plan_only:
         files, programs, ports = ['/opt/ros/humble/setup.bash'], [], []
     if args.plan or args.plan_only:
@@ -69,7 +72,6 @@ def check(args, commands, cfg):
         programs.append('wheeltec_ws/install/turn_on_wheeltec_robot/lib/'
                         'turn_on_wheeltec_robot/wheeltec_robot_node')
         ports.append('/dev/wheeltec_controller')
-        tools.append('fuser')
     for name, cmd in commands:
         print(f"  {name}  {' '.join(cmd)}")
         programs.append(cmd[0])
@@ -105,6 +107,12 @@ def check(args, commands, cfg):
             if not args.check:
                 raise SystemExit(message)
             print('警告：' + message)
+        elif not args.check:
+            try:
+                if probe(matches[0], expected=role) != role:
+                    raise SystemExit(f'{port} 协议校验失败，停止启动。请执行 ./setup_hardware.py --detect-serial')
+            except (OSError, ValueError, termios.error, subprocess.SubprocessError) as exc:
+                raise SystemExit(f'{port} 读取失败：{exc}') from exc
     if args.rviz and not os.environ.get('DISPLAY'):
         print('警告：未设置 DISPLAY，请确认有可用的图形会话。')
 

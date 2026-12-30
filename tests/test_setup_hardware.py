@@ -75,11 +75,10 @@ class HardwareTests(TestCase):
         profile = first.args[first.args.index('connection.uuid') + 1]
         self.assertEqual(last.args, ('nmcli', 'connection', 'delete', 'uuid', profile))
 
-    def test_car2_unverified_adapter_does_not_claim_imu(self):
+    def test_car1_unverified_adapter_does_not_claim_imu(self):
         rules, found = hw.serial_plan(self.ports, [('ttyUSB0', ('10c4', 'ea60'), '0003')], 1000)
         self.assertEqual(found, {})
-        self.assertEqual(rules.count('SYMLINK+='), 2)
-        self.assertNotIn('10c4', next(line for line in rules.splitlines() if 'fdilink_ahrs' in line))
+        self.assertNotIn('SYMLINK+=', rules)
 
     def test_same_serial_distinct_models(self):
         devices = [('ttyACM0', ('1a86', '55d4'), '0003'), ('ttyUSB0', ('10c4', 'ea60'), '0003')]

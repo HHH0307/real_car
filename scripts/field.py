@@ -174,6 +174,9 @@ def report(robot, samples, node, connected, problems=()):
         planning = '/preview/' in name
         if len(pubs) != 1:
             errors.append(f'{name} 发布端数量为 {len(pubs)}，应为 1')
+        if name == '/imu' and ([(p.node_namespace, p.node_name) for p in pubs] != [('/', 'ahrs_driver')]
+                               or sample.frame != 'gyro_link'):
+            errors.append('/imu 应仅由外置 /ahrs_driver 发布，坐标系应为 gyro_link')
         if (name.endswith(('/path', '/path_map')) and state.invalid_since is not None
                 and sample.size and sample.last > state.invalid_since + .5 and now - sample.last < .5):
             errors.append(f'{name} 航点撤销后仍发布非空路径')

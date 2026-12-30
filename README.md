@@ -74,7 +74,7 @@ cd ~/real_car
 [硬件配置脚本](setup_hardware.py) 可独立运行，不会启动驱动、解锁底盘或发送运动指令。
 
 ```bash
-./setup_hardware.py --check   # 只读预览网口、IP、USB 序列号和规则，不修改系统
+./setup_hardware.py --check   # 预览网口与规则，临时读取匹配串口，不写入配置
 ./setup_hardware.py           # 写入配置，验证已连接串口的别名和读写权限
 ./start.sh --check            # 编译后检查启动文件和 IMU 权限
 ```
@@ -92,25 +92,35 @@ LIDAR_IFACE=eth1 LIDAR_HOST_IP=192.168.1.102 ./setup_hardware.py --vehicle car_1
 
 ### IMU 与底盘串口
 
-脚本写入 `/etc/udev/rules.d/70-real-car.rules`，重新触发匹配的串口及本项目旧规则遗留的别名对应设备。匹配 USB 型号 `10c4:ea60`、`1a86:55d4` 或 `1a86:7523` 和设备序列号。串口所有者为运行脚本的用户，组为 `dialout`，权限为 `0660`，当前用户无需重新登录。不会修改其他用户组或运行原厂的宽权限脚本。
+停止占用串口的驱动，保持车辆静止、底盘控制禁用，给设备供电。以下命令用普通用户运行，探测时可能要求 sudo。仅查看 USB 型号和序列号用 `--list-serial`，不打开串口。
 
-| 设备 | car_1 USB 型号 / 序列号 | 固定设备名 |
-| --- | --- | --- |
-| N100 IMU | `1a86:55d4 / 0003` | `/dev/fdilink_ahrs` |
-| 轮趣底盘 | `10c4:ea60 / 0002` | `/dev/wheeltec_controller` |
+```bash
+./setup_hardware.py --list-serial
+./setup_hardware.py --detect-serial        # 扫描支持的 USB 串口，只识别，不写配置
+./scripts/serial_probe.py /dev/ttyUSB0     # 可选，只测一个实际端口
+```
 
-**第二辆车先确认串口。** 在停止驱动、底盘断开控制的情况下，分别只接 IMU、只接底盘 USB 转接器，各运行一次 `./setup_hardware.py --list-serial`。该命令只枚举，不写规则。不要按 ttyUSB0、ttyACM0 的编号判断设备用途。car_2 曾仅出现 `10c4:ea60 / 0003`，尚未确认用途，默认模板不会把它绑定到任一设备。旧版生成的别名可能仍在系统中，拉取代码不会自动修改它。新版启动会核验型号、序列号及实际指向。
+| 设备 | car_1 型号 / 序列号 | car_2 型号 / 序列号 | 固定别名 |
+| --- | --- | --- | --- |
+| 外置 N100 | `1a86:55d4 / 0003` | `10c4:ea60 / 0003` | `/dev/fdilink_ahrs` |
+| WheelTec 底盘 | `10c4:ea60 / 0002` | `10c4:ea60 / 0002` | `/dev/wheeltec_controller` |
 
-将确认的 `usb_id` 和带引号的 `serial` 分别写入 `config/vehicles/car_2.yaml` 的 `imu`、`chassis`。两种型号可以有相同序列号，同型号同序列号的重复设备会被拒绝。无可靠序列号时请更换可区分的转接器。旧 YAML 缺少型号时使用上表默认值。IMU_SERIAL 和 CHASSIS_SERIAL 可临时覆盖序列号，启动核验时也要保持相同环境，建议永久配置使用 YAML。
+car_2 两个 CP210x 都由 cp210x 驱动管理，显示为 ttyUSB0 和 ttyUSB1，插拔后编号可能交换。car_1 外置 IMU 使用另一种转接器，显示为 ttyACM0。car_2 的 0003 已实测收到 1808 个有效 FDILink 帧。换线后出现的 0002 按底盘配置，必须通过协议验证才绑定。无需将 ttyUSB 改名为 ttyACM。
+
+**首次部署**执行 `./install_deps.sh --deploy --vehicle car_2` 已包含协议核验、记住车号、编译和定位启动。只更新串口配置可执行：
 
 ```bash
 ./setup_hardware.py --vehicle car_2 --check --require-imu
-# 确认映射且所有旧驱动停止后再写入。已有项目规则会被更新。
 ./setup_hardware.py --vehicle car_2 --require-imu
 ls -l /dev/fdilink_ahrs /dev/wheeltec_controller
 ```
 
-只接 IMU 时底盘别名可以不存在。用 `--require-imu` 时，IMU 身份未确认会在写入前停止。若旧别名冲突仍在，请检查其他 udev 规则并重新插拔设备。上述硬件配置不会记住车号，首次部署仍使用 `./install_deps.sh --deploy --vehicle car_2`。
+- 配置和预览自动检测与车辆型号、序列号匹配的设备。先用 fuser 检查占用，独占打开串口，按 921600 和 115200 各采样 3 秒，恢复原串口参数。只接收，不发送串口命令。打开串口及临时改变波特率可能影响其他程序，检测时请勿插拔。单独扫描会打开所有支持的 USB 串口（10c4:ea60、1a86:55d4、1a86:7523），请先断开无关转接器。
+- FDILink 按帧头、类型、长度、CRC8、CRC16、帧尾校验，WheelTec 按 24 字节反馈帧头尾和 BCC 校验。在对应波特率至少收到 5 个有效帧且没有另一协议的有效帧才确认。底盘反馈中的惯性数据属于 WheelTec 帧，不是外置 FDILink 数据。无数据、冲突、串口占用或协议与配置不符时停止，不猜测设备身份，也不自动改写车辆 YAML。
+- 新车先运行 `--detect-serial`，将识别出的 `usb_id` 和带引号的 `serial` 写入车辆 YAML。型号和序列号组合必须唯一。IMU_SERIAL、CHASSIS_SERIAL 临时覆盖序列号时，启动也要保持相同环境。
+- 只为本次连接且验证通过的设备写入 `/etc/udev/rules.d/70-real-car.rules`，权限为当前用户、dialout、0660。只接 IMU 可以部署，补接底盘后重新配置。若匹配的底盘不主动上报，先检查供电和数据线。仅测试定位时可断开底盘 USB 后重试。旧规则冲突时检查其他 udev 文件并重新插拔。单独配置硬件不记住车号。
+
+**定位只用外置 IMU。** 正常启动前按预期波特率对所需端口再采样 1.5 秒，`./start.sh --check` 与 `--plan-only` 不探测串口。默认定位和 `--plan` 不启动底盘。底盘驱动的 `/imu/data_raw` 与外置驱动的 `/imu` 分开。FAST-LIO2 启动时检查配置、唯一发布节点 `/ahrs_driver` 及帧名 `gyro_link`。运行中可用 `./check.sh` 在规划预览时复查，启动检查不持续拦截后加入的发布者。请勿把其他 IMU 重映射到 `/imu`。
 
 如需撤销，仅删除本脚本创建的 NetworkManager 连接和 `70-real-car.rules`，再运行 `sudo udevadm control --reload-rules` 并重新插拔串口。请先用 `nmcli connection show` 确认连接名，保留原有网络配置。
 

@@ -13,6 +13,7 @@ import numpy as np
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
+from .telemetry import diagnostics, header_time
 from .topology import REASONS, snapshot, audit, CAUSES, reversals
 
 OUTPUTS = ('global_path', 'local_path', 'path_map', 'way_point', 'waypoint_valid', 'topology', 'graph_audit', 'collision_cloud')
@@ -56,6 +57,7 @@ def read(folder, robot):
     files = sorted(folder.glob('*.db3')) if folder.is_dir() else [folder]
     names = set()
     start = None
+    last = 0
     for file in files:
         with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro', uri=True)) as db:
             for name, in db.execute('SELECT name FROM topics'):
@@ -64,6 +66,7 @@ def read(folder, robot):
                     names.add(match[1])
             first = db.execute('SELECT MIN(timestamp) FROM messages').fetchone()[0]
             if first is not None:
+                last = max(last, db.execute('SELECT MAX(timestamp) FROM messages').fetchone()[0])
                 start = first if start is None else min(start, first)
     if start is None:
         raise SystemExit('没有可读的 SQLite 消息')
@@ -71,22 +74,39 @@ def read(folder, robot):
         raise SystemExit('无法唯一识别车辆，请指定 --robot robot_1')
     robot = robot or names.pop()
     wanted = ['/Odometry', '/cloud_registered'] + [f'/{robot}/preview/{k}' for k in OUTPUTS]
+    labels = {'/Odometry': '定位', '/cloud_registered': '配准', '/imu': 'IMU',
+              '/cx/lslidar_point_cloud': '原始雷达', '/fastlio/points': '适配雷达',
+              f'/{robot}/state_estimation': '桥接', f'/{robot}/preview/local_path': '局部规划'}
+    streams = {label: [] for label in labels.values()}
     data = {name.split('/')[-1]: [] for name in wanted}
     for file in files:
         with closing(sqlite3.connect(file.resolve().as_uri()+'?mode=ro', uri=True)) as db:
-            types = {i: (n.split('/')[-1], get_message(t))
-                     for i, n, t in db.execute('SELECT id,name,type FROM topics') if n in wanted}
-            if not types:
-                continue
-            query = 'SELECT timestamp,topic_id,data FROM messages WHERE topic_id IN (' + ','.join('?' for _ in types) + ')'
-            for stamp, i, blob in db.execute(query, tuple(types)):
-                key, kind = types[i]
-                data[key].append([round((stamp-start)*1e-9, 5), decode(key, deserialize_message(blob, kind))])
+            topics = dict((i, (n, kind)) for i, n, kind in db.execute('SELECT id,name,type FROM topics'))
+            types = {i: get_message(kind) for i, (n, kind) in topics.items() if n in wanted}
+            # Avoid copying whole raw scans into Python just to read their headers.
+            headers = [i for i, (n, _) in topics.items() if n in labels and i not in types]
+            for ids, column in [(list(types), 'data'), (headers, 'substr(data,1,12)')]:
+                if not ids:
+                    continue
+                marks = ','.join('?' for _ in ids)
+                query = f'SELECT timestamp,topic_id,{column} FROM messages WHERE topic_id IN ({marks})'
+                for stamp, i, blob in db.execute(query, ids):
+                    name = topics[i][0]
+                    t = round((stamp-start)*1e-9, 6)
+                    if name in labels:
+                        header = header_time(blob, start)
+                        if header is not None:
+                            streams[labels[name]].append((t, header))
+                    if i in types:
+                        key = name.split('/')[-1]
+                        data[key].append([t, decode(key, deserialize_message(blob, types[i]))])
     for values in data.values():
         values.sort(key=lambda x: x[0])
     if not data['Odometry'] or not data['cloud_registered']:
         raise SystemExit('缺少 /Odometry 或 /cloud_registered')
-    return data, robot
+    end = (last-start) / 1e9
+    data['health'] = diagnostics(folder, start, end, streams)
+    return data, robot, end
 
 
 def pack(data):
@@ -105,8 +125,7 @@ def main():
         parser.error('车辆名应为 robot_编号')
     if args.output.suffix.lower() != '.html':
         parser.error('输出文件需要 .html 后缀')
-    data, robot = read(args.bag, args.robot)
-    end = max(v[-1][0] for v in data.values() if v)
+    data, robot, end = read(args.bag, args.robot)
     second = {k: [] for k in OUTPUTS}
     if args.recomputed:
         with args.recomputed.open() as stream:

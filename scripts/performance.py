@@ -11,7 +11,9 @@ import time
 
 def read(path):
     try:
-        return path.read_text().strip()
+        # A nonblocking sysfs sensor may return None (EAGAIN). Avoid the
+        # text decoder concatenating that result with buffered bytes.
+        return (path.read_bytes() or b'').decode(errors='replace').strip()
     except OSError:
         return ''
 

@@ -13,6 +13,7 @@ import time
 
 import yaml
 
+from .performance import Monitor
 from .topology import snapshot, describe_graph, audit, describe_audit, CAUSES, EVENTS, reversals
 from .vehicle import ROOT, describe, select
 
@@ -281,6 +282,8 @@ def record(cfg, robot, args):
     folder.mkdir(parents=True, exist_ok=True)
     car = cfg['vehicle']['name']
     dest = folder / (car + datetime.now().strftime('_%Y%m%d_%H%M%S_%f'))
+    if dest.exists():
+        raise SystemExit(f'录包目录已存在：{dest}')
     selected = [*topics(robot), '/tf', '/tf_static']
     free = shutil.disk_usage(folder).free
     print(f'录包目录 {dest}，剩余 {free / 1024**3:.1f} GiB')
@@ -299,8 +302,12 @@ def record(cfg, robot, args):
     proc = subprocess.Popen(cmd, start_new_session=True, stdin=subprocess.DEVNULL)
     start = time.monotonic()
     low_space = False
+    monitor = None
     try:
         while proc.poll() is None and not stopping:
+            if not args.no_monitor and monitor is None and dest.is_dir():
+                monitor = Monitor(dest, args.monitor_interval)
+                monitor.start()
             if args.duration and time.monotonic() - start >= args.duration:
                 break
             if shutil.disk_usage(folder).free <= RESERVE:
@@ -309,13 +316,19 @@ def record(cfg, robot, args):
                 break
             time.sleep(0.25)
     finally:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-        code = proc.wait()
+        try:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            code = proc.wait()
+        finally:
+            if monitor:
+                monitor.close()
     metadata = dest / 'metadata.yaml'
     if not metadata.is_file():
         raise SystemExit(f'录包未正常保存，ros2 bag 退出码 {code}，请检查上方日志')
     info = yaml.safe_load(metadata.read_text())['rosbag2_bagfile_information']
+    if monitor:
+        monitor.summary(info)
     counts = {item['topic_metadata']['name']: item['message_count']
               for item in info['topics_with_message_count']}
     print(f'已保存 {info["message_count"]} 条消息至 {dest}')
@@ -334,6 +347,13 @@ def seconds(value):
     return number
 
 
+def monitor_interval(value):
+    number = seconds(value)
+    if not 0.2 <= number <= 60:
+        raise argparse.ArgumentTypeError('监控采样间隔须在 0.2 到 60 秒之间')
+    return number
+
+
 def main():
     mode = sys.argv[1]
     parser = argparse.ArgumentParser(prog='./' + mode + '.sh', description=__doc__)
@@ -342,6 +362,9 @@ def main():
         parser.add_argument('--duration', type=seconds, default=10, help='采样秒数，默认 10')
     else:
         parser.add_argument('--duration', type=seconds, help='定时停止秒数，默认等 Ctrl+C')
+        parser.add_argument('--no-monitor', action='store_true', help='关闭板卡性能监控')
+        parser.add_argument('--monitor-interval', type=monitor_interval, default=1.0,
+                            help='系统和 tegrastats 采样间隔，默认 1 秒，范围 0.2～60')
         parser.add_argument('--output', type=Path, default=ROOT / 'bags', help='录包父目录，默认仓库下 bags')
     args = parser.parse_args(sys.argv[2:])
     cfg = select(args.vehicle)

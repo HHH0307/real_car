@@ -60,7 +60,13 @@ class Adapter(Node):
         offset = fields['time'].offset
         first = struct.unpack_from('<f', msg.data, offset)[0]
         last = struct.unpack_from('<f', msg.data, offset + (msg.width-1)*msg.point_step)[0]
-        if not (0 <= first < last and abs(last-dt) <= 0.005):
+        # C16 stamps the sweep boundary, but range/angle filtering can
+        # remove its trailing returns. Allow up to 20% missing at the end
+        # (10 ms at 20 Hz), retaining the original 5 ms overrun limit.
+        # Require broad coverage for newly admitted short-tail scans.
+        valid_tail = abs(last - dt) <= 0.005 or (
+            0.8 * dt <= last < dt and last - first >= 0.75 * dt)
+        if not (0 <= first < last and valid_tail):
             self.reject(f'point times {first:.6f}..{last:.6f} s, interval {dt:.6f} s')
             return
         stamp.sec, stamp.nanosec = divmod(start, 1000000000)

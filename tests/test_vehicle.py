@@ -64,7 +64,7 @@ class ProfileTests(TestCase):
 
         def inspect(commands):
             self.assertEqual(os.environ['ROS_DOMAIN_ID'], '2')
-            self.assertEqual(os.environ['REAL_CAR_FASTLIO_CONFIG'], 'c16_n100_25cm.yaml')
+            self.assertEqual(os.environ['REAL_CAR_FASTLIO_CONFIG'], 'c16_n100_25cm_car_2.yaml')
             self.assertIn('192.168.1.201', Path(os.environ['REAL_CAR_LIDAR_PARAMS']).read_text())
             self.assertNotIn('底盘（锁定）', dict(commands))
             return 0

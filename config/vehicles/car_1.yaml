@@ -19,4 +19,4 @@ chassis:
   serial: "0002"
 
 fastlio:
-  config: c16_n100_25cm.yaml
+  config: c16_n100_25cm_car_1.yaml

@@ -1,5 +1,7 @@
 # real_car
 
+[双车 Car-link 自组网与 Chrony 部署指南](docs/car-link.md) · 更换上位机、网桥接线、双车校时和通信验收
+
 NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04、ROS 2 Humble、ARM64。传感器为 C16 激光雷达和 N100 IMU，底盘为轮趣阿克曼小车。
 
 | 目录 | 用途 |

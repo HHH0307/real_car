@@ -151,3 +151,80 @@ def reversals(d):
         for name, pairs in changes.items():
             result[kind + '_' + name] = len(pairs)
     return result
+
+
+def export_scene():
+    """Read car_1 SQLite bags offline. Keep original indexed edges, never infer links."""
+    import argparse
+    import json
+    import sqlite3
+    from pathlib import Path
+
+    import numpy as np
+    from nav_msgs.msg import Odometry
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import PointCloud2
+    from visualization_msgs.msg import MarkerArray
+
+    parser = argparse.ArgumentParser(description='导出 car_1 实测拓扑回放')
+    parser.add_argument('bag', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    if args.output.suffix.lower() != '.html' or args.output.exists():
+        parser.error('请指定新的 .html 文件，避免覆盖原数据')
+    files = [args.bag] if args.bag.is_file() else sorted(args.bag.glob('*.db3'))
+    graphs, poses, cloud = [], [], set()
+    origin = None
+    for path in files:
+        with sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True) as db:
+            start = db.execute('SELECT min(timestamp) FROM messages').fetchone()[0]
+            if start is None:
+                continue
+            origin = min(origin, start) if origin is not None else start
+            topics = ('/robot_1/preview/topology', '/robot_1/state_estimation',
+                      '/robot_1/preview/collision_cloud')
+            rows = db.execute('SELECT timestamp,name,data FROM messages JOIN topics '
+                              'ON messages.topic_id=topics.id WHERE name IN (?,?,?) '
+                              'ORDER BY timestamp', topics)
+            for stamp, name, raw in rows:
+                if name == topics[0]:
+                    msg = deserialize_message(raw, MarkerArray)
+                    d = snapshot(msg)
+                    if msg.markers[0].header.frame_id != 'robot_1/map' or 'components' not in d:
+                        raise ValueError('需要带边索引的 robot_1/map 拓扑快照')
+                    edges = next(m.text for m in msg.markers if m.ns == 'skeleton_edges')
+                    pairs = [list(map(int, e.split(','))) for e in edges.split(';') if e]
+                    graphs.append([stamp, d['skeleton_nodes'], pairs, d['anchor_id'],
+                                   len(d['connected']), d['isolated'], d['components']])
+                elif name == topics[1]:
+                    msg = deserialize_message(raw, Odometry)
+                    if msg.header.frame_id == 'robot_1/map':
+                        p = msg.pose.pose.position
+                        poses.append([stamp, round(p.x, 4), round(p.y, 4)])
+                else:
+                    msg = deserialize_message(raw, PointCloud2)
+                    if msg.header.frame_id != 'robot_1/map' or not msg.width:
+                        continue
+                    fields = {f.name: f for f in msg.fields}
+                    if any(fields[k].datatype != 7 for k in ('x','y')):
+                        raise ValueError('点云需要 float32 的 x、y 坐标')
+                    xy = np.stack([np.ndarray((msg.height, msg.width),
+                                  dtype='>f4' if msg.is_bigendian else '<f4',
+                                  buffer=msg.data, offset=fields[k].offset,
+                                  strides=(msg.row_step, msg.point_step)) for k in ('x','y')], -1)
+                    xy = xy[np.isfinite(xy).all(axis=-1)]
+                    cloud.update(map(tuple, np.rint(xy*20).astype(int).tolist()))
+    if not graphs or not any(g[1] for g in graphs):
+        parser.error('未找到非空的 car_1 拓扑快照，请核对录包话题')
+    for rows in graphs, poses:
+        rows.sort(key=lambda r: r[0])
+        for row in rows:
+            row[0] = round((row[0]-origin)/1e9, 3)
+    data = json.dumps([graphs, poses, sorted(cloud)], allow_nan=False, separators=(',', ':'))
+    template = Path(__file__).with_suffix('.html').read_text()
+    args.output.write_text(template.replace('__SCENE__', data))
+    print(f'{len(graphs)} 帧，末帧 {len(graphs[-1][1])} 节点、{len(graphs[-1][2])} 边')
+
+
+if __name__ == '__main__':
+    export_scene()

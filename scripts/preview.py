@@ -30,7 +30,7 @@ def specs(robot):
         from .car1_geometry import load_geometry
         g = load_geometry()
         if g['max_curvature'] > .50:
-            raise ValueError('Curvature above wheeltec_guard limit is offline only')
+            raise ValueError('Curvature above chassis curvature limit is offline only')
         config['local_planner'].update(vehicleLength=g['length'], vehicleWidth=g['width'],
             ackFront=g['front'], ackRear=g['rear'], ackHalfWidth=g['half_width'], ackHorizon=g['horizon'])
         config['tare'].update(ackFront=g['front'], ackRear=g['rear'], ackHalfWidth=g['half_width'])

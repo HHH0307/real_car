@@ -82,7 +82,7 @@ def include_imu_launch(context, *args, **kwargs):
         
     wheeltec_node = Node(
         package='turn_on_wheeltec_robot',
-        executable='wheeltec_robot_node',
+        executable='wheeltec_direct_node',
         output='screen',
         parameters=[common_params],
         remappings=remappings,

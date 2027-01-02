@@ -13,7 +13,7 @@ G = load_geometry()
 
 clock = time.monotonic
 P = '/robot_1/preview/'
-CMD = '/chassis_test/cmd_vel'
+CMD = '/car_1/cmd_vel'
 TOPICS = dict(path=P+'path', valid=P+'waypoint_valid', goal=P+'way_point',
               pose='/robot_1/state_estimation', terrain='/robot_1/terrain_map', wheel='/odom')
 SOURCES = dict(path='localPlanner',valid='multi_tare_planner_node',goal='multi_tare_planner_node',
@@ -98,12 +98,14 @@ class Inputs:
                 return 'missing '+name,0.
             receipt,stamp,val=self.rows[name]
             if val is None or not 0<=t-receipt<limit or not -.05<=now-stamp<limit:
-                return 'bad/stale '+name,0.
+                return ('bad/stale %s age=%.0fms receipt=%.0fms decoded=%s' %
+                        (name,(now-stamp)*1000,(t-receipt)*1000,val is not None)),0.
         r=self.rows
         if not r['valid'][2] or min(r['goal'][0],r['path'][0])<=self.invalid_at:
             return 'no goal',0.
         if abs(r['path'][1]-r['pose'][1])>.16 or abs(r['terrain'][1]-r['pose'][1])>.20:
-            return 'skew',0.
+            return ('skew path-pose=%+.0fms terrain-pose=%+.0fms' %
+                    ((r['path'][1]-r['pose'][1])*1000,(r['terrain'][1]-r['pose'][1])*1000)),0.
         if abs(r['wheel'][2])>(.15 if self.active else .015):
             return 'wheel speed',0.
         pose=r['pose'][2]
@@ -203,8 +205,8 @@ def run(a):
         if node.count_publishers(CMD)!=(1 if pub else 0):
             return 'control source',0.
         subs=node.get_subscriptions_info_by_topic(CMD)
-        if len(subs)!=1 or subs[0].node_name!='wheeltec_guard':
-            return 'guard channel',0.
+        if sum(s.node_name=='wheeltec_robot' for s in subs)!=1:
+            return 'chassis channel',0.
         return state.evaluate(clock(),now())
     pub=None
     requested=False
@@ -231,7 +233,7 @@ def run(a):
                 continue
             # Only the prompt is quiet. Keep spinning and rechecking every input.
             status='READY' if ok else reason
-            if status!=shown:
+            if status.split()[0] != (shown or 'none').split()[0]:
                 if ok:
                     if sys.stdin.isatty():
                         import termios
@@ -253,9 +255,9 @@ def run(a):
             print('解锁或复检失败');return
         pub=node.create_publisher(Twist,CMD,1)
         deadline=clock()+1.
-        while not interrupted and pub.get_subscription_count()!=1 and clock()<deadline:
+        while not interrupted and pub.get_subscription_count()<1 and clock()<deadline:
             rclpy.spin_once(node,timeout_sec=.01)
-        if interrupted or pub.get_subscription_count()!=1:return
+        if interrupted or pub.get_subscription_count()<1:return
         start=last=clock()
         report=start
         while not interrupted:
@@ -265,7 +267,7 @@ def run(a):
             if t-start>=a.seconds:
                 print('已达到设定运行时长，结束本次行驶');break
             reason,k=check()
-            if reason!='ready' or pub.get_subscription_count()!=1:
+            if reason!='ready' or pub.get_subscription_count()<1:
                 print('STOP',reason);break
             if select.select([sys.stdin],[],[],0)[0]:
                 print('操作员停止');break

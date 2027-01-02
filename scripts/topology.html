@@ -1,0 +1,41 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>car_1 · 实车拓扑骨架回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f4f5;color:#173448;font:16px system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:2vh 3vw}h1{margin:0;font-size:clamp(21px,3vw,32px)}small{color:#587383}
+section{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:12px 0}b{color:#006b69}
+canvas{display:block;background:white;width:100%;height:60vh;border-radius:10px}
+button{background:#15394e;color:white;padding:9px 17px;border:none;border-radius:6px;cursor:pointer}
+input{accent-color:#007f7d}input[type=range]{flex:1;min-width:120px}output{font-variant-numeric:tabular-nums}
+</style>
+<main><small>CAR_1　 /　 ROS 2　 /　 robot_1/map</small><h1>实车场景中的拓扑骨架</h1>
+<section id="stats"></section><canvas id="map"></canvas>
+<section><button id="play">播放</button><input aria-label="快照" type="range" id="step" min="0"><output id="pos"></output></section>
+<section><label><input type="checkbox" id="cloud" checked>全程碰撞点云投影</label><label style="color:#3561c5"><input id="trail" type="checkbox" checked>定位轨迹</label><b>● 骨架节点与边</b><span style="color:#ce5413">◯ 孤立节点</span><span>◆ 当前锚点</span></section>
+<small>拖动进度条查看原始拓扑快照。背景汇总全程点云，按 5 cm 降采样。图边表示规划器记录的连接，不保证车辆可通行。时间从录包首条消息起算。</small></main>
+<script>
+const [frames,poses,points]=__SCENE__;
+const el=id=>document.getElementById(id), cv=el('map'),ctx=cv.getContext('2d'),slider=el('step');
+slider.max=frames.length-1;slider.value=slider.max;
+const all=frames.flatMap(f=>f[1]).concat(poses.map(p=>p.slice(1)));
+let l=Infinity,r=-Infinity,b=Infinity,t=-Infinity;
+for(const [x,y] of all){l=Math.min(l,x);r=Math.max(r,x);b=Math.min(b,y);t=Math.max(t,y)}
+function render(){
+ const [time,nodes,edges,anchor,reach,isolated,parts]=frames[+slider.value];
+ el('stats').innerHTML='<b>'+nodes.length+' 个节点　'+edges.length+' 条边</b>　锚点连通 '+reach+'　孤立 '+isolated+'　连通分量 '+parts;
+ el('pos').textContent=time.toFixed(1)+' s　'+(+slider.value+1)+' / '+frames.length;
+ const w=cv.clientWidth,h=cv.clientHeight,d=devicePixelRatio||1;
+ cv.width=w*d;cv.height=h*d;ctx.scale(d,d);
+ const s=Math.min(w/(r-l+2),h/(t-b+2)),X=x=>w/2+(x-(r+l)/2)*s,Y=y=>h/2-(y-(t+b)/2)*s;
+ function line(a,z,color,width){ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(X(a[0]),Y(a[1]));ctx.lineTo(X(z[0]),Y(z[1]));ctx.stroke()}
+ ctx.fillStyle='#a5b4c275';if(el('cloud').checked)for(const [x,y] of points)ctx.fillRect(X(x/20)-1,Y(y/20)-1,2,2);
+ if(el('trail').checked){ctx.setLineDash([5,4]);ctx.beginPath();for(const [ts,x,y] of poses){if(ts>time)break;ctx.lineTo(X(x),Y(y))}ctx.strokeStyle='#446eda';ctx.lineWidth=2;ctx.stroke();ctx.setLineDash([])}
+ const linked=new Set(edges.flat());for(const [a,z] of edges)line(nodes[a],nodes[z],'#04867e',2.5);
+ nodes.forEach(([x,y],i)=>{ctx.beginPath();ctx.arc(X(x),Y(y),i===anchor?7:4.6,0,Math.PI*2);ctx.fillStyle=linked.has(i)?'#006861':'white';ctx.fill();ctx.strokeStyle=linked.has(i)?'white':'#e66419';ctx.lineWidth=2;ctx.stroke()});
+ if(nodes[anchor]){let [x,y]=nodes[anchor];ctx.save();ctx.translate(X(x),Y(y));ctx.rotate(Math.PI/4);ctx.fillStyle='#102a43';ctx.fillRect(-5,-5,10,10);ctx.restore()}
+ ctx.fillStyle='#19364a';ctx.fillRect(18,h-20,s,3);ctx.font='14px sans-serif';ctx.fillText('1 m',18,h-26);
+}
+let timer;function pause(){clearInterval(timer);timer=null;el('play').textContent='播放'}
+el('play').onclick=()=>{if(timer)return pause();if(slider.value===slider.max)slider.value=0;render();el('play').textContent='暂停';timer=setInterval(()=>{slider.stepUp();render();if(slider.value===slider.max)pause()},200)};
+slider.oninput=()=>{pause();render()};el('cloud').onchange=el('trail').onchange=window.onresize=render;render()
+</script></html>

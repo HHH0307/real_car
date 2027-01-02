@@ -103,3 +103,48 @@ class FieldTests(unittest.TestCase):
             field.record({'vehicle': {'name': 'car_3'}}, 'robot_3',
                          SimpleNamespace(output=field.ROOT))
         launch.assert_not_called()
+
+
+class GuardTests(unittest.TestCase):
+    def run_check(self, ready, replies):
+        client = Mock()
+        client.call_async.side_effect = replies
+        now = 0
+
+        def spin():
+            nonlocal now
+            now += .1
+
+        client.service_is_ready.side_effect = lambda: now >= ready
+        with patch.object(field.time, 'monotonic', lambda: now):
+            errors = field.sample_with_guard(client, 'query', 6, spin)
+        self.assertGreaterEqual(now, 6)
+        return errors, client
+
+    def reply(self, wait=True, timeout=2.5):
+        future = Mock()
+        future.done.return_value = True
+        future.exception.return_value = None
+        future.result.return_value.values = [SimpleNamespace(bool_value=wait),
+                                             SimpleNamespace(double_value=timeout)]
+        return future
+
+    def test_late_discovery(self):
+        self.assertEqual(self.run_check(2, [self.reply()])[0], [])
+
+    def test_retry_missing_response(self):
+        stalled = Mock()
+        stalled.done.return_value = False
+        errors, client = self.run_check(0, [stalled, self.reply()])
+        self.assertEqual(errors, [])
+        client.remove_pending_request.assert_called_once_with(stalled)
+
+    def test_unavailable_and_timeout(self):
+        self.assertIn('未发现', self.run_check(10, [])[0][0])
+        stalled = Mock()
+        stalled.done.return_value = False
+        self.assertIn('超时', self.run_check(4, [stalled])[0][0])
+
+    def test_invalid_guard(self):
+        for reply in (self.reply(False), self.reply(timeout=0)):
+            self.assertIn('无效', self.run_check(0, [reply])[0][0])

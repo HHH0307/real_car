@@ -26,6 +26,16 @@ def executable(package, node):
 
 def specs(robot):
     config = yaml.safe_load((ROOT / 'config/preview.yaml').read_text())
+    if robot == 'robot_1':
+        from .car1_geometry import load_geometry
+        g = load_geometry()
+        if g['max_curvature'] > .50:
+            raise ValueError('Curvature above wheeltec_guard limit is offline only')
+        config['local_planner'].update(vehicleLength=g['length'], vehicleWidth=g['width'],
+            ackFront=g['front'], ackRear=g['rear'], ackHalfWidth=g['half_width'], ackHorizon=g['horizon'])
+        config['tare'].update(ackFront=g['front'], ackRear=g['rear'], ackHalfWidth=g['half_width'])
+        for section in ('tare', 'local_planner'):
+            config[section].update(ackMaxCurvature=g['max_curvature'], ackRearOffset=g['imu_ahead'])
     prefix = '/' + robot
     preview = prefix + '/preview'
     for package, node in NODES:

@@ -1,4 +1,5 @@
 #include <math.h>
+#include "ackermann_filter.hpp"
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,9 @@ double joyToSpeedDelay = 2.0;
 double joyToCheckObstacleDelay = 5.0;
 double goalClearRange = 0.5;
 bool goalReceived = false;
+geometry_msgs::msg::PointStamped acceptedGoal;
+int failedPlans = 0;
+double lastFailedOdom = -1.;
 double goalTimeout = 0.0;
 std::chrono::steady_clock::time_point goalDeadline;
 double goalX = 0;
@@ -278,6 +282,9 @@ void goalHandler(const geometry_msgs::msg::PointStamped::ConstSharedPtr goal)
     goalDeadline = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(goalTimeout - std::max(0.0, age)));
   }
+  acceptedGoal = *goal;
+  failedPlans = 0;
+  lastFailedOdom = -1.;
   goalReceived = true;
   goalX = goal->point.x;
   goalY = goal->point.y;
@@ -647,6 +654,23 @@ int main(int argc, char** argv)
   nh->get_parameter("goalY", goalY);
   nh->get_parameter("robot_name", robot_name);
 
+  const bool ackermann = nh->declare_parameter<bool>("ackermannForward",
+      waitForGoal && robot_name=="robot_1" && !twoWayDrive);
+  const double maxK=nh->declare_parameter<double>("ackMaxCurvature", .5);
+  const car1_ackermann::Footprint body{
+      nh->declare_parameter<double>("ackFront", .38),nh->declare_parameter<double>("ackRear", .38),
+      nh->declare_parameter<double>("ackHalfWidth", .36),nh->declare_parameter<double>("ackRearOffset", 0.),
+      nh->declare_parameter<double>("ackHorizon", .40)};
+  if (ackermann) {
+    if (!(maxK>0 && maxK<=.90 && body.offset>=0 && body.offset<=.45 && body.front>0 &&
+          body.rear>=body.offset && body.half_width>0 && body.horizon>0 && body.horizon<=2.))
+      throw std::invalid_argument("invalid Ackermann geometry");
+    if (!waitForGoal || twoWayDrive || !checkObstacle || !useTerrainAnalysis ||
+        !autonomyMode || sensorOffsetX!=0 || sensorOffsetY!=0)
+      throw std::invalid_argument("Ackermann requires guarded forward terrain planning at vehicle origin");
+    RCLCPP_INFO(nh->get_logger(), "Ackermann forward filter ON k=%.2f offset=%.3f",maxK,body.offset);
+  }
+
   auto subOdometry = nh->create_subscription<nav_msgs::msg::Odometry>("/"+robot_name+"/state_estimation", 5, odometryHandler);
 
   auto subLaserCloud = nh->create_subscription<sensor_msgs::msg::PointCloud2>("/"+robot_name+"/registered_scan", 5, laserCloudHandler);
@@ -676,6 +700,15 @@ int main(int argc, char** argv)
 
   auto subCheckObstacle = nh->create_subscription<std_msgs::msg::Bool>("/"+robot_name+"/check_obstacle", 5, checkObstacleHandler);
 
+  rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr rejected, feasibleGoal;
+  if (ackermann) {
+    if (robot_name=="robot_1")
+      feasibleGoal=nh->create_publisher<geometry_msgs::msg::PointStamped>(
+          "/"+robot_name+"/preview/feasible_waypoint", 2);
+    rejected = nh->create_publisher<geometry_msgs::msg::PointStamped>(
+        "/"+robot_name+"/preview/rejected_waypoint", 2);
+    RCLCPP_INFO(nh->get_logger(), "Ackermann waypoint rejection feedback ON");
+  }
   auto pubPath = nh->create_publisher<nav_msgs::msg::Path>("/"+robot_name+"/path", 5);
   auto pubPath_map = nh->create_publisher<nav_msgs::msg::Path>("/"+robot_name+"/path_map", 5);
   nav_msgs::msg::Path path;
@@ -828,10 +861,12 @@ int main(int argc, char** argv)
       if (pathRange < minPathRange) pathRange = minPathRange;
       float relativeGoalDis = adjacentRange;
 
+      bool forwardGoal = false;
       if (autonomyMode) {
         float relativeGoalX = ((goalX - vehicleX) * cosVehicleYaw + (goalY - vehicleY) * sinVehicleYaw);
         float relativeGoalY = (-(goalX - vehicleX) * sinVehicleYaw + (goalY - vehicleY) * cosVehicleYaw);
 
+        forwardGoal = relativeGoalX > 0.0f;
         relativeGoalDis = sqrt(relativeGoalX * relativeGoalX + relativeGoalY * relativeGoalY);
         joyDir = atan2(relativeGoalY, relativeGoalX) * 180 / PI;
 
@@ -846,7 +881,25 @@ int main(int argc, char** argv)
       if (pathScaleBySpeed) pathScale = defPathScale * joySpeed;
       if (pathScale < minPathScale) pathScale = minPathScale;
 
-      while (pathScale >= minPathScale && pathRange >= minPathRange) {
+      // Fail closed if joystick overrides disable autonomy or obstacle checks.
+      const bool allowed = !ackermann || (forwardGoal && checkObstacle && autonomyMode);
+      while (allowed && pathScale >= minPathScale && pathRange >= minPathRange) {
+        double groupWeight[groupNum];
+        bool feasible = false;
+        for (int g=0; g<groupNum; ++g) {
+          double commandK=0.;
+          groupWeight[g] = ackermann ? car1_ackermann::weight(startPaths[g]->points,
+              pathScale, pathRange, relativeGoalDis, joyDir,maxK,body.offset,commandK) : 1.;
+          if (ackermann && groupWeight[g]>0. &&
+              !body.clear(plannerCloudCrop->points, commandK, obstacleHeightThre))
+            groupWeight[g]=0.;
+          feasible |= groupWeight[g]>0.;
+        }
+        if (!feasible) {
+          pathScale -= pathScaleStep;
+          pathRange = adjacentRange * pathScale / defPathScale;
+          continue;
+        }
         for (int i = 0; i < 36 * pathNum; i++) {
           clearPathList[i] = 0;
           pathPenaltyList[i] = 0;
@@ -867,7 +920,9 @@ int main(int argc, char** argv)
           float dis = sqrt(x * x + y * y);
 
           if (dis < pathRange / pathScale && (dis <= (relativeGoalDis + goalClearRange) / pathScale || !pathCropByGoal) && checkObstacle) {
-            for (int rotDir = 0; rotDir < 36; rotDir++) {
+            // The other 35 bins require an instantaneous change of heading.
+            for (int rotDir = ackermann ? car1_ackermann::forward_bin : 0;
+                 rotDir < (ackermann ? car1_ackermann::forward_bin+1 : 36); rotDir++) {
               float rotAng = (10.0 * rotDir - 180.0) * PI / 180;
               float angDiff = fabs(joyDir - (10.0 * rotDir - 180.0));
               if (angDiff > 180.0) {
@@ -920,6 +975,8 @@ int main(int argc, char** argv)
 
         for (int i = 0; i < 36 * pathNum; i++) {
           int rotDir = int(i / pathNum);
+          if (ackermann && (rotDir != car1_ackermann::forward_bin ||
+              groupWeight[pathList[i % pathNum]]<=0.)) continue;
           float angDiff = fabs(joyDir - (10.0 * rotDir - 180.0));
           if (angDiff > 180.0) {
             angDiff = 360.0 - angDiff;
@@ -958,9 +1015,10 @@ int main(int argc, char** argv)
           float rotAng = (10.0 * rotDir - 180.0) * PI / 180;
           float rotDeg = 10.0 * rotDir;
           if (rotDeg > 180.0) rotDeg -= 360.0;
-          if (maxScore < clearPathPerGroupScore[i] && ((rotAng * 180.0 / PI > minObsAngCW && rotAng * 180.0 / PI < minObsAngCCW) || 
+          const float weightedScore = clearPathPerGroupScore[i] * groupWeight[i % groupNum];
+          if (maxScore < weightedScore && ((rotAng * 180.0 / PI > minObsAngCW && rotAng * 180.0 / PI < minObsAngCCW) ||
               (rotDeg > minObsAngCW && rotDeg < minObsAngCCW && twoWayDrive) || !checkRotObstacle)) {
-            maxScore = clearPathPerGroupScore[i];
+            maxScore = weightedScore;
             selectedGroupID = i;
           }
         }
@@ -1002,6 +1060,8 @@ int main(int argc, char** argv)
           freePaths->clear();
           for (int i = 0; i < 36 * pathNum; i++) {
             int rotDir = int(i / pathNum);
+            if (ackermann && (rotDir != car1_ackermann::forward_bin ||
+              groupWeight[pathList[i % pathNum]]<=0.)) continue;
             float rotAng = (10.0 * rotDir - 180.0) * PI / 180;
             float rotDeg = 10.0 * rotDir;
             if (rotDeg > 180.0) rotDeg -= 360.0;
@@ -1060,7 +1120,28 @@ int main(int argc, char** argv)
       }
       pathScale = defPathScale;
 
+      // Only reject a real, current goal after three distinct fresh odometry
+      // frames with no solution. Never count missing data or operator overrides.
+      if (ackermann) {
+        const double age = nh->now().seconds() - odomTime;
+        // Echo the original map point and stamp only after publishing a
+        // nontrivial path. This is evidence for ranking, never a drive permit.
+        if (feasibleGoal && pathFound && goalReceived && path.poses.size()>1 &&
+            age>=-.05 && age<.25 && std::chrono::steady_clock::now()<goalDeadline)
+          feasibleGoal->publish(acceptedGoal);
+        if (pathFound || !goalReceived || !autonomyMode || !checkObstacle ||
+            age < -.05 || age >= .25 || std::chrono::steady_clock::now() >= goalDeadline) {
+          failedPlans = 0;
+        } else if (odomTime > lastFailedOdom) {
+          lastFailedOdom = odomTime;
+          if (++failedPlans == 3) rejected->publish(acceptedGoal);
+        }
+      }
       if (!pathFound) {
+        if (ackermann)
+          RCLCPP_WARN_THROTTLE(nh->get_logger(), *nh->get_clock(), 2000,
+              "Ackermann stop: %s, bearing %.1f deg", !allowed ? "rear goal or disabled checks" :
+              "no forward collision-free group with positive score", joyDir);
         path.poses.resize(1);
         path.poses[0].pose.position.x = 0;
         path.poses[0].pose.position.y = 0;

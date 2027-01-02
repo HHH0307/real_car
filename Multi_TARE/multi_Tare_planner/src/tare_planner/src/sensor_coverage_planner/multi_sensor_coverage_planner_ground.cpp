@@ -1,10 +1,15 @@
 #include "sensor_coverage_planner/multi_sensor_coverage_planner_ground.h"
 #include "graph/graph.h"
+#include <cmath>
 #include <memory>
 #include <tf2/LinearMath/Matrix3x3.h>
 #include <tf2/LinearMath/Quaternion.h>
 
 using namespace std::chrono_literals;
+
+static double goalSteadySeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 namespace sensor_coverage_planner_3d_ns {
 
@@ -388,6 +393,39 @@ bool SensorCoveragePlanner3D::initialize() {
   ReadParameters();
   preview_only_ = declare_parameter<bool>("preview_only", false);
   if (preview_only_) {
+    ackermann_goals_ = robot_name == "robot_1";
+    if (ackermann_goals_) {
+      ack_limit_ = declare_parameter<double>("ackMaxCurvature", .5);
+      rear_offset_ = declare_parameter<double>("ackRearOffset", 0.);
+      body_.front = declare_parameter<double>("ackFront", .45);
+      body_.rear = declare_parameter<double>("ackRear", .45);
+      body_.half_width = declare_parameter<double>("ackHalfWidth", .45);
+      if (!(body_.front>0 && body_.rear>0 && body_.half_width>0))
+        throw std::invalid_argument("invalid Ackermann footprint");
+      if (!(ack_limit_>0 && ack_limit_<=.90 && rear_offset_>=0 && rear_offset_<=.45))
+        throw std::invalid_argument("invalid Ackermann geometry");
+      RCLCPP_INFO(get_logger(), "Ackermann waypoint reselection ON k=%.2f offset=%.3f",ack_limit_,rear_offset_);
+      feasible_sub_ = create_subscription<geometry_msgs::msg::PointStamped>(
+          "/"+robot_name+"/preview/feasible_waypoint", 2,
+          [this](geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
+            if (msg->header.frame_id != robot_name+"/map") return;
+            const auto t=rclcpp::Time(msg->header.stamp);
+            const double age=now().seconds()-t.seconds();
+            if (age>=0 && age<marker_timeout_)
+              rejected_goals_.feasible(t.nanoseconds(),{msg->point.x,msg->point.y},goalSteadySeconds());
+          });
+      rejection_sub_ = create_subscription<geometry_msgs::msg::PointStamped>(
+          "/"+robot_name+"/preview/rejected_waypoint", 2,
+          [this](geometry_msgs::msg::PointStamped::ConstSharedPtr msg) {
+            if (msg->header.frame_id != robot_name+"/map") return;
+            const auto t = rclcpp::Time(msg->header.stamp);
+            const double age = now().seconds()-t.seconds();
+            if (age >= 0 && age < marker_timeout_ &&
+                rejected_goals_.reject(t.nanoseconds(), {msg->point.x,msg->point.y},goalSteadySeconds()))
+              RCLCPP_WARN(get_logger(),"LocalPlanner rejected (%.2f, %.2f), reselect next cycle",
+                          msg->point.x,msg->point.y);
+          });
+    }
     topology_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("topology", 1);
     validity_pub_ = create_publisher<std_msgs::msg::Bool>("waypoint_valid", 1);
     preview_marker_ = create_publisher<visualization_msgs::msg::Marker>("waypoint_marker", 1);
@@ -400,6 +438,7 @@ bool SensorCoveragePlanner3D::initialize() {
   start_time_ = this->now();
   global_direction_switch_time_ = start_time_;
   InitializeData();
+  if (ackermann_goals_ && robot_num==1) grid_world_->EnableCoverageEvidence();
   if (preview_only_) {
     audit_pub_ = create_publisher<visualization_msgs::msg::MarkerArray>("graph_audit", 5);
     keypose_graph_->audit_source = "grid";
@@ -1034,6 +1073,30 @@ int SensorCoveragePlanner3D::UpdateViewPoints() {
     return -1;
 
   viewpoint_manager_->CheckViewPointCollision(collision_cloud_->cloud_);
+  // Refine only a current grid hit at the IMU. Recheck the entire cloud
+  // against the padded body, including points missed by grid quantisation.
+  // A historical-only block still uses the manager's normal expiry.
+  if (ackermann_goals_ && !viewpoint_manager_->OriginHits().empty()) {
+    auto& vm=*viewpoint_manager_;
+    const int cell=vm.GetViewPointInd(Eigen::Vector3d(robot_position_.x,robot_position_.y,robot_position_.z));
+    if (vm.InRange(cell) && vm.ViewPointInCollision(cell) && !StateExpired()) {
+      const double z=vm.GetViewPointHeight(cell);
+      const double below=get_parameter("kViewPointCollisionMarginZMinus").as_double();
+      const double above=get_parameter("kViewPointCollisionMarginZPlus").as_double();
+      bool occupied=!std::isfinite(z) || collision_cloud_->cloud_->empty();
+      for (const auto& p:collision_cloud_->cloud_->points) {
+        if (!std::isfinite(p.z) || (p.z>=z-below && p.z<=z+above &&
+            body_.contains(p.x-robot_position_.x,p.y-robot_position_.y,robot_yaw_))) {
+          occupied=true;
+          break;
+        }
+      }
+      if (!occupied) {
+        vm.SetViewPointCollision(cell,false);
+        vm.CheckViewPointBoundaryCollision();
+      }
+    }
+  }
   viewpoint_manager_->CheckViewPointLineOfSight();
   viewpoint_manager_->CheckViewPointConnectivity();
   int viewpoint_candidate_count = viewpoint_manager_->GetViewPointCandidate();
@@ -1191,7 +1254,7 @@ void SensorCoveragePlanner3D::GlobalStatuUpdate()
   grid_world_->UpdateGridWorldCellFromOtherRobots(Update_Grid_World_ID_and_Statu_);
   
   // 网格地图状态更新
-  grid_world_->UpdateCellStatus_(viewpoint_manager_);
+  grid_world_->UpdateCellStatus_(viewpoint_manager_, ackermann_goals_ && robot_num==1);
   
   // 获取需要发送的邻接网格状态更新编码
   std::vector<int> UpdateNeighbor_GridWorldCellStatus_code_;
@@ -1214,6 +1277,41 @@ void SensorCoveragePlanner3D::GlobalStatuUpdate()
   
   // 在网格间添加路径
   grid_world_->AddPathsInBetweenCells(viewpoint_manager_, keypose_graph_);
+
+  // A newly created auxiliary chain can start one grid cell from an
+  // isolated keypose. Connect only a verified, short, visible free segment.
+  auto& graph=*keypose_graph_;
+  const int anchor=cur_keypose_node_ind_;
+  if (ackermann_goals_ && !StateExpired() && graph.InBound(anchor) &&
+      graph.GetNodeIsKeypose(anchor) && graph.GetGraph()[anchor].empty()) {
+    const auto a=graph.GetNodePosition(anchor);
+    double best=.50;
+    int link=-1;
+    for (int i=0;i<graph.GetNodeNum();++i) {
+      if (graph.GetNodeIsKeypose(i) || graph.GetGraph()[i].empty()) continue;
+      const auto b=graph.GetNodePosition(i);
+      const Eigen::Vector3d delta(b.x-a.x,b.y-a.y,b.z-a.z);
+      const double length=delta.norm();
+      if (!(length>1e-4 && length<=best && std::abs(delta.z())<.15)) continue;
+      const int n=static_cast<int>(std::ceil(length/.05));
+      bool free=true;
+      for (int s=0;s<=n;++s) {
+        const Eigen::Vector3d p=Eigen::Vector3d(a.x,a.y,a.z)+delta*(double(s)/n);
+        auto& vm=*viewpoint_manager_;
+        const int cell=vm.GetViewPointInd(p);
+        if (!vm.InRange(cell) || vm.ViewPointInCollision(cell) ||
+            !vm.ViewPointConnected(cell) || !vm.ViewPointInCurrentFrameLineOfSight(cell)) {
+          free=false; break;
+        }
+      }
+      if (free) { best=length; link=i; }
+    }
+    if (link>=0) {
+      graph.AddEdge(anchor,link,best);
+      graph.CheckConnectivity(robot_position_);
+      RCLCPP_INFO(get_logger(),"Verified anchor link %d -> %d (%.3f m)",anchor,link,best);
+    }
+  }
 
   ShareGraphChanges();
 
@@ -2620,37 +2718,192 @@ void SensorCoveragePlanner3D::PublishPreview(
   std::string reason = !fresh ? "no_scan" :
       viewpoint_manager_->GetViewPointCandidateIndices().empty() ? "no_candidates" :
       robot_statu_ == grid_world_ns::RobotStatus::Return_home ? "return_home" : "no_route";
-  if (nodes.size() > 1 && (cover || robot_statu_ == grid_world_ns::RobotStatus::Global_tsp))
+  const bool has_route = nodes.size() > 1 && (cover || robot_statu_ == grid_world_ns::RobotStatus::Global_tsp);
+  const bool returning = robot_statu_ == grid_world_ns::RobotStatus::Return_home;
+  const bool can_select = fresh && !StateExpired() && !viewpoint_manager_->GetViewPointCandidateIndices().empty()
+      && !exploration_finished_;
+  const double selection_time = goalSteadySeconds();
+  const bool supported=ackermann_goals_ && rejected_goals_.supported(selection_time);
+  if (ackermann_goals_) rejected_goals_.cancel();
+  if (ackermann_goals_ ? can_select && (has_route || returning || robot_statu_ == grid_world_ns::RobotStatus::Exploring)
+                       : has_route)
   {
     reason = "too_close";
     int start = 0;
     for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
       if (nodes[i].type_ == exploration_path_ns::NodeType::ROBOT) { start = i; break; }
     const int step = start + 1 < static_cast<int>(nodes.size()) ? 1 : -1;
-    for (int i = start + step; i >= 0 && i < static_cast<int>(nodes.size()); i += step)
-    {
-      const Eigen::Vector3d delta = nodes[i].position_ - robot;
+    auto check = [&](const Eigen::Vector3d& point, bool rolling=false) {
+      const Eigen::Vector3d delta = point - robot;
       const double distance = delta.head<2>().norm();
-      if (!delta.allFinite()) { reason = "nonfinite"; break; }
-      if (distance > kLookAheadDistance) { reason = "too_far"; break; }
-      if (distance < 0.25) continue;
-      // Require a connected, visible endpoint and a clear direct segment.
-      const int index = viewpoint_manager_->GetViewPointInd(nodes[i].position_);
-      if (!viewpoint_manager_->InRange(index)) { reason = "outside"; break; }
-      if (!viewpoint_manager_->ViewPointConnected(index)) { reason = "disconnected"; break; }
-      if (!viewpoint_manager_->InCurrentFrameLineOfSight(nodes[i].position_)) { reason = "hidden"; break; }
-      bool clear = true;
+      if (!delta.allFinite() || !std::isfinite(distance)) return "nonfinite";
+      if (distance < 0.25) return "too_close";
+      if (!(distance <= kLookAheadDistance)) return "too_far";
+      const int index = viewpoint_manager_->GetViewPointInd(point);
+      if (!viewpoint_manager_->InRange(index)) return "outside";
+      if (!viewpoint_manager_->ViewPointConnected(index)) return "disconnected";
+      if (!viewpoint_manager_->ViewPointInCurrentFrameLineOfSight(index)) return "hidden";
+      // Include the origin: a free neighbouring search seed is not a free start.
       const int samples = static_cast<int>(std::ceil(distance / 0.1));
-      for (int j = 1; j <= samples; ++j)
-        if (viewpoint_manager_->InCollision(robot + delta * (double(j) / samples))) {
-          clear = false;
-          break;
+      for (int j = 0; j <= samples; ++j)
+      {
+        const Eigen::Vector3d sample = robot + delta * (double(j) / samples);
+        const int cell = viewpoint_manager_->GetViewPointInd(sample);
+        if (!viewpoint_manager_->InRange(cell)) return "outside";
+        if (viewpoint_manager_->ViewPointInCollision(cell))
+          return "segment_blocked";
+      }
+      if (ackermann_goals_) {
+        car1_goal::Arc arc;
+        if (!car1_goal::arc({delta.x(),delta.y()}, robot_yaw_,arc,ack_limit_,rear_offset_)) return "ackermann_geometry";
+        if (rejected_goals_.blocked({point.x(),point.y()},{robot.x(),robot.y()},selection_time))
+          return "local_rejection";
+        const int count = static_cast<int>(std::ceil(arc.length/.1));
+        for (int j=1; j<count; ++j) {
+          const double f=double(j)/count;
+          const auto offset=car1_goal::sample(arc,robot_yaw_,f);
+          const Eigen::Vector3d p(robot.x()+offset.x-rear_offset_*std::cos(robot_yaw_),
+                                  robot.y()+offset.y-rear_offset_*std::sin(robot_yaw_),robot.z()+f*delta.z());
+          const int cell=viewpoint_manager_->GetViewPointInd(p);
+          if (!viewpoint_manager_->InRange(cell) || viewpoint_manager_->ViewPointInCollision(cell)
+              || !viewpoint_manager_->ViewPointConnected(cell)
+              || (rolling && !viewpoint_manager_->ViewPointInCurrentFrameLineOfSight(cell)))
+            return "arc_blocked";
         }
-      if (!clear) { reason = "segment_blocked"; break; }
-      target = nodes[i].position_;
+      }
+      return "valid";
+    };
+
+    Eigen::Vector3d previous = robot;
+    for (int i = start + step; has_route && i >= 0 && i < static_cast<int>(nodes.size()); i += step)
+    {
+      const Eigen::Vector3d point = nodes[i].position_;
+      reason = check(point);
+      if (reason == "too_far" && std::isfinite(kLookAheadDistance) && kLookAheadDistance >= 0.25)
+      {
+        // Clip only this edge. Never jump across a rejected node or a bend.
+        double lo = 0.0, hi = 1.0;
+        const Eigen::Vector3d edge = point - previous;
+        for (int n = 0; n < 32; ++n)
+        {
+          const double mid = (lo + hi) * 0.5;
+          if ((previous + mid * edge - robot).head<2>().norm() <= kLookAheadDistance)
+            lo = mid;
+          else
+            hi = mid;
+        }
+        const double length = edge.head<2>().norm();
+        for (double along = lo * length; along > 1e-6; along -= 0.1)
+        {
+          const Eigen::Vector3d candidate = previous + (along / length) * edge;
+          reason = check(candidate);
+          if (reason == "valid")
+          {
+            target = candidate;
+            valid.data = true;
+            break;
+          }
+          if (reason == "too_close" || reason == "nonfinite") break;
+        }
+        break;
+      }
+      previous = point;
+      if (reason == "too_close") continue;
+      if (reason != "valid") break;
+      target = point;
       valid.data = true;
       if (nodes[i].type_ == exploration_path_ns::NodeType::LOCAL_VIEWPOINT) break;
     }
+    if (ackermann_goals_ && !valid.data) {
+      // Select only independent, visible exploration targets. Do not invent
+      // straight waypoints or bypass collision checks when a route is lost.
+      double best = -1.;
+      std::vector<car1_goal::Goal> hints;
+      auto consider = [&](const Eigen::Vector3d& p,double priority) {
+        if (!p.allFinite()) return;
+        const auto delta=(p-robot).eval();
+        const double d=delta.head<2>().norm();
+        car1_goal::Arc arc;
+        // A visible exploration target may be beyond the control horizon.
+        // Only the checked intermediate arc endpoint is sent downstream.
+        if (d>=.45 && d<=2.*kLookAheadDistance) {
+          const int cell=viewpoint_manager_->GetViewPointInd(p);
+          if (viewpoint_manager_->InRange(cell) && viewpoint_manager_->ViewPointConnected(cell)
+              && viewpoint_manager_->ViewPointInCurrentFrameLineOfSight(cell)
+              && !viewpoint_manager_->ViewPointInCollision(cell)
+              && !rejected_goals_.blocked({p.x(),p.y()},{robot.x(),robot.y()},selection_time))
+            hints.push_back({delta.x(),delta.y()});
+        }
+        if (d>.0 && d<=kLookAheadDistance && car1_goal::arc({delta.x(),delta.y()},robot_yaw_,arc,ack_limit_,rear_offset_)) {
+          const double shift=supported && lookahead_point_update_ ?
+              (p-lookahead_point_).head<2>().norm() : 0.;
+          const double score=priority + std::min(d,1.4) - std::abs(arc.k) - .35*std::min(shift,1.);
+          if (score>best && std::string(check(p))=="valid") {
+            target=p;
+            valid.data=true;
+            best=score;
+          }
+        }
+      };
+      if (has_route) {
+        for (const auto& node:nodes)
+          if (node.type_==exploration_path_ns::NodeType::LOCAL_VIEWPOINT ||
+              node.type_==exploration_path_ns::NodeType::GLOBAL_VIEWPOINT)
+            consider(node.position_,4.);
+      }
+      for (const int id:viewpoint_manager_->GetViewPointCandidateIndices()) {
+        if (viewpoint_manager_->ViewPointVisited(id)) continue;
+        const int gain=viewpoint_manager_->GetViewPointCoveredPointNum(id)
+                     + viewpoint_manager_->GetViewPointCoveredFrontierPointNum(id);
+        if (gain<=0) continue;
+        const auto p=viewpoint_manager_->GetViewPointPosition(id);
+        consider(Eigen::Vector3d(p.x,p.y,p.z),1.+std::min(gain,100)*.005);
+      }
+      if (valid.data)
+        RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),2000,
+            "Ackermann alternate (%.2f, %.2f), previous: %s",target.x(),target.y(),reason.c_str());
+      else if (!hints.empty()) {
+        car1_goal::Goal step_goal;
+        auto accept = [&](car1_goal::Goal offset) {
+          const Eigen::Vector3d p(robot.x()+offset.x,robot.y()+offset.y,robot.z());
+          return std::string(check(p,true))=="valid";
+        };
+        if (car1_goal::rollingStep(hints,robot_yaw_,kLookAheadDistance,accept,step_goal,ack_limit_,rear_offset_)) {
+          target=robot+Eigen::Vector3d(step_goal.x,step_goal.y,0.);
+          valid.data=true;
+          RCLCPP_INFO_THROTTLE(get_logger(),*get_clock(),2000,
+              "Ackermann rolling subgoal (%.2f, %.2f)",target.x(),target.y());
+        }
+      }
+      if (!valid.data) {
+        RCLCPP_WARN_THROTTLE(get_logger(),*get_clock(),2000,
+            "Ackermann: no reachable exploration target (route: %s, rolling hints: %zu)",reason.c_str(),hints.size());
+        reason="no_reachable_goal";
+      }
+    }
+    // Stabilise small changes only. Never coast across a lost route, a
+    // rejected goal, a stale scan or a changed obstacle.
+    if (ackermann_goals_ && valid.data && lookahead_point_update_ && goal_since_>=0 &&
+        car1_goal::retain(selection_time-goal_since_,(lookahead_point_-robot).head<2>().norm(),
+                          (lookahead_point_-target).head<2>().norm(),supported) &&
+        (lookahead_point_-robot).head<2>().dot((target-robot).head<2>())>0. &&
+        std::string(check(lookahead_point_,true))=="valid" &&
+        !viewpoint_manager_->ViewPointVisited(viewpoint_manager_->GetViewPointInd(lookahead_point_)))
+      target=lookahead_point_;
+    else if (ackermann_goals_ && valid.data) goal_since_=selection_time;
+  }
+  if (ackermann_goals_) {
+    const bool current=fresh && !StateExpired();
+    if (!current) { valid.data=false; reason="no_scan"; }
+    if (!valid.data) goal_since_=-1.;
+    const bool observed=current && !viewpoint_manager_->GetViewPointCandidateIndices().empty();
+    // Zero reachable cells is not the same as zero unexplored cells.
+    const bool disconnected=returning && observed && grid_world_->HasWorldExploration();
+    if (returning && observed)
+      RCLCPP_INFO(get_logger(),"Return audit pending=%d local=%d valid=%d",int(disconnected),int(cover),int(valid.data));
+    return_check_.update(observed,returning,cover || valid.data || disconnected);
+    if (returning && observed && !valid.data && return_check_.confirmed) reason="return_home";
+    if (returning && observed && !valid.data && !return_check_.confirmed) reason="no_reachable_goal";
   }
   validity_pub_->publish(valid);
   lookahead_point_update_ = valid.data;
@@ -2676,6 +2929,7 @@ void SensorCoveragePlanner3D::PublishPreview(
   waypoint.header.frame_id = frame;
   waypoint.header.stamp = stamp;
   waypoint.point = marker.pose.position;
+  if (ackermann_goals_) rejected_goals_.issue(stamp.nanoseconds(),{target.x(),target.y()});
   waypoint_pub_->publish(waypoint);
 }
 
@@ -2915,7 +3169,12 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
     tare_planner::msg::ReturnHome Return_home_msg;
     Return_home_msg.robot_id = robot_id_;
     
-    if (robot_statu_ == grid_world_ns::RobotStatus::Return_home)
+    if (ackermann_goals_) {
+      // Decide before reporting return status, using this cycle's local evidence.
+      if (StateExpired()) PublishPreview({}, {}, false);
+      else PublishPreview(global_path, local_path_sort);
+    }
+    if (ackermann_goals_ ? return_check_.confirmed : robot_statu_ == grid_world_ns::RobotStatus::Return_home)
     {
       Return_home_msg.is_returning_home = true;
       is_returning_home_pub_->publish(Return_home_msg);
@@ -2967,8 +3226,10 @@ void SensorCoveragePlanner3D::execute_grid_merger_graph()
 
     if (preview_only_)
     {
-      if (StateExpired()) PublishPreview({}, {}, false);
-      else PublishPreview(global_path, local_path_sort);
+      if (!ackermann_goals_) {
+        if (StateExpired()) PublishPreview({}, {}, false);
+        else PublishPreview(global_path, local_path_sort);
+      }
     }
     else if (robot_statu_ == grid_world_ns::RobotStatus::Far_planner)
     {

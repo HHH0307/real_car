@@ -8,7 +8,9 @@ DETAILS = ('blocked', 'separated', 'hidden', 'seed', 'origin', 'origin_hits')
 REASONS = {'valid': '航点有效', 'no_scan': '等待关键帧', 'no_candidates': '无候选',
            'return_home': '返航分支', 'no_route': '无可选探索路线', 'too_close': '节点太近',
            'too_far': '超出前视距离', 'outside': '超出视点网格', 'nonfinite': '坐标异常',
-           'disconnected': '目标不连通', 'hidden': '视线受阻', 'segment_blocked': '直线段碰撞'}
+           'disconnected': '目标不连通', 'hidden': '视线受阻', 'segment_blocked': '直线段碰撞',
+           'no_reachable_goal': '无可达探索航点', 'ackermann_geometry': '前进方向或曲率不满足',
+           'arc_blocked': '圆弧受阻', 'local_rejection': '局部规划拒绝冷却中'}
 
 
 def components(count, pairs, anchor):

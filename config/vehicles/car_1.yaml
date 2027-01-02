@@ -20,3 +20,19 @@ chassis:
 
 fastlio:
   config: c16_n100_25cm_car_1.yaml
+
+# SI units. Track widths approximate. Body origin = IMU, +x forward.
+geometry:
+  length: 0.445
+  width: 0.3568
+  height: 0.355
+  wheelbase: 0.300
+  front_track: 0.290
+  rear_track: 0.290
+  imu_ahead: 0.120
+  # Conservative overhang bounds until the tyre envelope is remeasured.
+  rear_min: 0.030
+  rear_max: 0.0825
+  padding: 0.085
+  horizon: 0.400
+  max_curvature: 0.50

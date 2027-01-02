@@ -11,6 +11,7 @@
 #pragma once
 
 #include <vector>
+#include "coverage_evidence.h"
 #include <memory>
 
 #include <Eigen/Eigen>
@@ -778,10 +779,17 @@ public:
     int GetCellVisitCount(int cell_ind); //得到单元的访问次数
     bool IsRobotPositionSet(int cell_ind); //单元是否是机器人位置
     void Reset();
+    void EnableCoverageEvidence() { use_evidence_=true; }
+    bool HasWorldExploration() const {
+      for (int i=0; i<subspaces_world_->GetCellNumber(); ++i)
+        if (subspaces_world_->GetCell(i).GetStatus()==CellStatus::EXPLORING) return true;
+      return false;
+    }
     int GetCellStatusCount(grid_world_ns::CellStatus status);  //得到单元状态数量
     void UpdateCellStatus(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager);   //更新单元状态  通过视点管理类
     //修改状态改变
-    void UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager);   //更新单元状态  通过视点管理类
+    void UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager);
+    void UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager, bool reconcile);   //更新单元状态  通过视点管理类
     
     //保留
     exploration_path_ns::ExplorationPath
@@ -1127,6 +1135,8 @@ private:
     geometry_msgs::msg::Point goal_position_;//  记录准确的  全局规划     far目标点   和  Goal_tsp  目标点
     bool have_Navigation_node_;
     int far_breakpoint_coint_;//坏点累计
+    bool use_evidence_=false;
+    std::unordered_map<int, CoverageEvidence> evidence_;
     bool last_far_planning_on_local_range_;//上一次的规划是否在本地范围内
 };
 }  // namespace grid_world_ns

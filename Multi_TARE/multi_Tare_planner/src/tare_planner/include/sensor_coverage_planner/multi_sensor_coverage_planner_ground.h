@@ -26,6 +26,7 @@
 #include <message_filters/sync_policies/approximate_time.h>
 #include <message_filters/time_synchronizer.h>
 #include <nav_msgs/msg/odometry.hpp>
+#include "ackermann_goal.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/joy.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -208,6 +209,13 @@ private:
   bool initialized_;
   bool lookahead_point_update_;
   bool preview_only_ = false;
+  bool ackermann_goals_ = false;
+  double ack_limit_ = .5, rear_offset_ = 0.;
+  car1_goal::Rejections rejected_goals_;
+  car1_goal::Footprint body_;
+  car1_goal::ReturnCheck return_check_;
+  double goal_since_ = -1.;
+  rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr rejection_sub_, feasible_sub_;
   double state_stamp_ = 0;
   bool state_blocked_ = false;
   bool StateExpired();

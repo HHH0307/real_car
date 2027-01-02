@@ -1,5 +1,6 @@
 #include "../../include/grid_world/grid_world.h"
 #include <map>
+#include <chrono>
 #include <algorithm>
 #include <stack>
 #include <utils/misc_utils.h>
@@ -218,11 +219,12 @@ void GridWorld::UpdateNeighborCells(const geometry_msgs::msg::Point& robot_posit
       return;
     }
     //更新此单元的  状态    为已探索。
-    subspaces_->GetCell(robot_id).SetStatus(CellStatus::COVERED); // 新增
-    subspaces_local_->GetCell(robot_id).SetStatus(CellStatus::COVERED); // 新增
-    subspaces_world_->GetCell(robot_id).SetStatus(CellStatus::COVERED); // 新增
-
-    // Update cell centers
+    // Occupancy of the start pose alone is not a coverage observation.
+    if (!use_evidence_) {
+      subspaces_->GetCell(robot_id).SetStatus(CellStatus::COVERED);
+      subspaces_local_->GetCell(robot_id).SetStatus(CellStatus::COVERED);
+      subspaces_world_->GetCell(robot_id).SetStatus(CellStatus::COVERED);
+    }
     for (int i = 0; i < kRowNum; i++)
     {
       for (int j = 0; j < kColNum; j++)
@@ -840,25 +842,20 @@ void GridWorld::UpdateCellStatus(const std::shared_ptr<viewpoint_manager_ns::Vie
 //  修改  状态更新 -- 新增
 void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager)
 {
-  int exploring_count = 0;
-  int unseen_count = 0;
-  int covered_count = 0;
-  for (int i = 0; i < subspaces_->GetCellNumber(); ++i)
-  {
-    if (subspaces_local_->GetCell(i).GetStatus() == CellStatus::EXPLORING)  //探索
-    {
-      exploring_count++;
-    }
-    else if (subspaces_local_->GetCell(i).GetStatus() == CellStatus::UNSEEN)  //无法看见
-    {
-      unseen_count++;
-    }
-    else if (subspaces_local_->GetCell(i).GetStatus() == CellStatus::COVERED)  //覆盖
-    {
-      covered_count++;
-    }
-  }
+  UpdateCellStatus_(viewpoint_manager, false);
+}
 
+void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::ViewPointManager>& viewpoint_manager, bool reconcile)
+{
+  const double observed_at=std::chrono::duration<double>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  auto audit=[&](int id, CellStatus before, const char* why, int count, int selected, int gains) {
+    const auto after=subspaces_local_->GetCell(id).GetStatus();
+    if (reconcile && before!=after)
+      RCLCPP_INFO(rclcpp::get_logger("coverage"),
+                  "GRID id=%d from=%d to=%d cause=%s candidates=%d selected=%d gains=%d current=%d",
+                  id,int(before),int(after),why,count,selected,gains,int(id==cur_robot_cell_ind_));
+  };
   for (const auto& cell_ind : neighbor_cell_indices_)  //邻接的单元  ID  根据  机器人位置移动  而  改变的 ID
   {
     subspaces_->GetCell(cell_ind).ClearViewPointIndices();  //清除当前邻接单元 里面的候选视点
@@ -881,6 +878,7 @@ void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::Vi
       RCLCPP_ERROR_STREAM(rclcpp::get_logger("standalone_logger"), "subspace sub out of bound: " << sub.transpose());
     }
   }
+  bool current_has_gain = false;
   //更新每个邻接网格    的 状态
   for (const auto& cell_ind : neighbor_cell_indices_)
   {
@@ -934,6 +932,41 @@ void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::Vi
       }
     }
     // Exploring to Covered    探索  转  覆盖       当前    subspaces_local_  的网格  状态  是   探索状态 且满足一定条件
+    // A currently occupied cell may still contain remote frontier viewpoints.
+    const bool gain = above_big_threshold_count >= kCellCoveredToExploringThr ||
+                      above_frontier_threshold_count >= kCellCoveredToExploringThr;
+    if (cell_ind == cur_robot_cell_ind_) current_has_gain = gain;
+    const auto before=subspaces_local_->GetCell(cell_ind).GetStatus();
+    const int gains=std::max(above_small_threshold_count,above_frontier_threshold_count);
+    if (use_evidence_) {
+      const auto protected_cell=[](CellStatus value) {
+        return value==CellStatus::COVERED_BY_OTHERS || value==CellStatus::NOGO;
+      };
+      if (protected_cell(before) || protected_cell(subspaces_->GetCell(cell_ind).GetStatus()) ||
+          protected_cell(subspaces_world_->GetCell(cell_ind).GetStatus())) {
+        evidence_.erase(cell_ind);
+        continue;
+      }
+      auto& evidence=evidence_[cell_ind];
+      const auto decision=evidence.observe(observed_at,candidate_count,selected_viewpoint_count>0,
+                                            gains>=kCellExploringToCoveredThr,gain);
+      auto next=before;
+      if (decision==CoverageEvidence::Explore) next=CellStatus::EXPLORING;
+      if (decision==CoverageEvidence::Complete) next=CellStatus::COVERED;
+      if (decision!=CoverageEvidence::Hold) {
+        subspaces_local_->GetCell(cell_ind).SetStatus(next);
+        subspaces_->GetCell(cell_ind).SetStatus(next);
+        subspaces_world_->GetCell(cell_ind).SetStatus(next);
+        audit(cell_ind,before,next==CellStatus::COVERED ? "quiet3" :
+              selected_viewpoint_count ? "selected" : gain ? "strong" : "gain2",
+              candidate_count,selected_viewpoint_count,gains);
+      }
+      if (next==CellStatus::EXPLORING && candidate_count>0) {
+        subspaces_->GetCell(cell_ind).SetRobotPosition(robot_position_);
+        subspaces_->GetCell(cell_ind).SetKeyposeID(cur_keypose_id_);
+      }
+      continue;
+    }
     if (subspaces_local_->GetCell(cell_ind).GetStatus() == CellStatus::EXPLORING &&
         above_frontier_threshold_count < kCellExploringToCoveredThr &&
         above_small_threshold_count < kCellExploringToCoveredThr && selected_viewpoint_count == 0 &&
@@ -1012,18 +1045,42 @@ void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::Vi
         }
       }
     }
+    audit(cell_ind,before,candidate_count==0 ? "no_candidates" :
+          before==CellStatus::EXPLORING ? "low_gain" : "reactivate",
+          candidate_count,selected_viewpoint_count,gains);
     if (subspaces_local_->GetCell(cell_ind).GetStatus() == CellStatus::EXPLORING && candidate_count > 0)
     {
+      // In single-car preview, propagate renewed local evidence to the
+      // world layer used by the global solver. Never reclaim a peer's cell.
+      if (reconcile && gain && subspaces_->GetCell(cell_ind).GetStatus()!=CellStatus::COVERED_BY_OTHERS &&
+          subspaces_world_->GetCell(cell_ind).GetStatus()!=CellStatus::COVERED_BY_OTHERS) {
+        subspaces_->GetCell(cell_ind).SetStatus(CellStatus::EXPLORING);
+        subspaces_world_->GetCell(cell_ind).SetStatus(CellStatus::EXPLORING);
+      }
       subspaces_->GetCell(cell_ind).SetRobotPosition(robot_position_);
       subspaces_->GetCell(cell_ind).SetKeyposeID(cur_keypose_id_);
     }
   }
-  for (const auto& cell_ind : almost_covered_cell_indices_) 
+  if (use_evidence_) {
+    // Do not convert a cell to COVERED when it leaves the local window.
+    // On re-entry it must accumulate fresh, consecutive observations.
+    for (auto it=evidence_.begin();it!=evidence_.end();) {
+      if (it->second.last!=observed_at) it=evidence_.erase(it);
+      else ++it;
+    }
+    last_robot_cell_ind_=cur_robot_cell_ind_;
+    return;
+  }
+  // Erasing from the traversed vector invalidates the range-for iterator.
+  const auto pending_cells = almost_covered_cell_indices_;
+  for (const auto cell_ind : pending_cells)
   {
     if (std::find(neighbor_cell_indices_.begin(), neighbor_cell_indices_.end(), cell_ind) ==
         neighbor_cell_indices_.end())
     {
+      const auto previous=subspaces_local_->GetCell(cell_ind).GetStatus();
       subspaces_local_->GetCell(cell_ind).SetStatus(CellStatus::COVERED);
+      audit(cell_ind,previous,"left_window",-1,-1,-1);
       if (subspaces_->GetCell(cell_ind).GetStatus() == CellStatus::UNSEEN ||
           subspaces_->GetCell(cell_ind).GetStatus() == CellStatus::EXPLORING)
       {
@@ -1037,7 +1094,7 @@ void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::Vi
   }
 
   last_robot_cell_ind_ = cur_robot_cell_ind_;
-  if (IndInBound(last_robot_cell_ind_))
+  if (IndInBound(last_robot_cell_ind_) && !(reconcile && current_has_gain))
   {
     if (subspaces_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::UNSEEN ||
         subspaces_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::EXPLORING)
@@ -1047,7 +1104,10 @@ void GridWorld::UpdateCellStatus_(const std::shared_ptr<viewpoint_manager_ns::Vi
     if (subspaces_local_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::UNSEEN ||
         subspaces_local_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::EXPLORING)
     {
+      const auto previous=subspaces_local_->GetCell(last_robot_cell_ind_).GetStatus();
       subspaces_local_->GetCell(last_robot_cell_ind_).SetStatus(CellStatus::COVERED);
+      audit(last_robot_cell_ind_,previous,"robot_cell",
+            int(subspaces_->GetCell(last_robot_cell_ind_).GetViewPointIndices().size()),-1,-1);
     }
     if (subspaces_world_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::UNSEEN ||
         subspaces_world_->GetCell(last_robot_cell_ind_).GetStatus() == CellStatus::EXPLORING)
@@ -6166,6 +6226,42 @@ void GridWorld::AddPathsInBetweenCells(const std::shared_ptr<viewpoint_manager_n
         // Add the path
         // std::cout << "Adding path between " << from_cell_ind << " " << to_cell_ind << std::endl;
         // to_connect_cell_paths_.push_back(path_in_between);
+        if (use_evidence_) {
+          // Simplification and AddNonKeyposeNode snapping both move segments.
+          // Check the final endpoints against the same grid used for deletion.
+          const auto resolution=viewpoint_manager->GetResolution();
+          const double step=std::min(resolution.x(),resolution.y())*.5;
+          bool clear=step>0 && path_in_between.poses.size()>=2;
+          Eigen::Vector3d previous=Eigen::Vector3d::Zero();
+          int previous_id=-1;
+          for (size_t k=0; clear && k<path_in_between.poses.size(); ++k) {
+            auto p=path_in_between.poses[k].pose.position;
+            int id=-1;
+            double dist=0.;
+            keypose_graph->GetClosestNodeIndAndDistance(p,id,dist);
+            if (keypose_graph->InBound(id)) {
+              const auto q=keypose_graph->GetNodePosition(id);
+              if (std::hypot(q.x-p.x,q.y-p.y)<keypose_graph->SetAddNonKeyposeNodeMinDist() &&
+                  std::abs(q.z-p.z)<1.) p=q;
+              else id=-1;
+            }
+            const Eigen::Vector3d end(p.x,p.y,p.z);
+            if (!end.allFinite()) { clear=false; break; }
+            if (k && id>=0 && id==previous_id) { clear=false; break; }
+            if (k) {
+              const int n=std::max(1,int(std::ceil((end-previous).norm()/step)));
+              for (int u=0;u<=n;++u) {
+                const int cell=viewpoint_manager->GetViewPointInd(previous+(end-previous)*(double(u)/n));
+                if (!viewpoint_manager->InRange(cell) || viewpoint_manager->ViewPointInCollision(cell)) {
+                  clear=false; break;
+                }
+              }
+            }
+            previous=end;
+            previous_id=id;
+          }
+          if (!clear) continue;
+        }
         keypose_graph->AddPath(path_in_between);
         bool connected = HasDirectKeyposeGraphConnection(keypose_graph, from_cell_roadmap_connection_position,
                                                          to_cell_roadmap_connection_position);

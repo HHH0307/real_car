@@ -116,6 +116,47 @@ class Sample:
         return f'{rate}，距末帧 {now - self.last:.2f}s{size}，{self.frame}'
 
 
+def validate_guard(values):
+    if len(values) != 2:
+        return ['局部规划器航点保护参数响应不完整']
+    wait, timeout = values
+    print(f'局部规划器 waitForGoal={wait.bool_value}，goalTimeout={timeout.double_value:g}s')
+    if not wait.bool_value or not 0 < timeout.double_value <= 60:
+        return ['航点保护参数缺失或无效，请执行 ./build.sh tare']
+    return []
+
+
+def sample_with_guard(client, query, seconds, spin):
+    """Keep processing topic callbacks while discovering the planner and reading its guard."""
+    end = time.monotonic() + seconds
+    next_poll = 0
+    pending = None
+    error = '采样期间未发现局部规划器参数服务'
+    while time.monotonic() < end:
+        spin()
+        now = time.monotonic()
+        if pending is not None:
+            if pending.done():
+                if pending.exception() is None:
+                    values = pending.result().values
+                    while time.monotonic() < end:
+                        spin()
+                    return validate_guard(values)
+                error = f'局部规划器参数服务请求失败：{pending.exception()}'
+            elif now - sent >= 3 and now + 1 < end:
+                client.remove_pending_request(pending)
+                error = '局部规划器参数服务响应超时'
+            else:
+                continue
+            pending = None
+        if now >= next_poll:
+            next_poll = now + 0.25
+            if client.service_is_ready():
+                pending = client.call_async(query)
+                sent = now
+    return ['局部规划器参数服务响应超时' if pending is not None else error]
+
+
 def check(robot, seconds):
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
@@ -139,21 +180,9 @@ def check(robot, seconds):
             samples[name] = Sample()
             node.create_subscription(types[kind], name, samples[name].receive, qos_profile_sensor_data)
         client = node.create_client(GetParameters, f'/{robot}/localPlanner/get_parameters')
-        request = None
-        if client.wait_for_service(timeout_sec=1):
-            request = client.call_async(GetParameters.Request(names=['waitForGoal', 'goalTimeout']))
+        query = GetParameters.Request(names=['waitForGoal', 'goalTimeout'])
         print(f'正在同时采样 {seconds:g} 秒，请保持定位和规划运行。')
-        end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            rclpy.spin_once(node, timeout_sec=0.1)
-        problems = []
-        if request is None or not request.done() or request.exception():
-            problems.append('无法读取局部规划器航点保护参数')
-        else:
-            wait, timeout = request.result().values
-            print(f'局部规划器 waitForGoal={wait.bool_value}，goalTimeout={timeout.double_value:g}s')
-            if not wait.bool_value or not 0 < timeout.double_value <= 60:
-                problems.append('航点保护参数缺失或无效，请执行 ./build.sh tare')
+        problems = sample_with_guard(client, query, seconds, lambda: rclpy.spin_once(node, timeout_sec=0.1))
         subs = node.get_subscriptions_info_by_topic(f'/{robot}/preview/waypoint_valid')
         if not any(x.node_name == 'localPlanner' and x.node_namespace == '/' + robot for x in subs):
             problems.append('局部规划器未订阅撤销状态，请检查版本及话题映射')

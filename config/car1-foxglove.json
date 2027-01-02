@@ -1,0 +1,28 @@
+{
+  "layout": {
+    "direction": "row",
+    "first": "3D!car1view",
+    "second": {
+      "direction": "column",
+      "first": "RawMessages!car1odom",
+      "second": "RawMessages!car1imu"
+    },
+    "splitPercentage": 72
+  },
+  "configById": {
+    "3D!car1view": {
+      "followTf": "camera_init",
+      "followMode": "follow-none",
+      "cameraState": { "distance": 24, "perspective": true, "phi": 45, "thetaOffset": 0 },
+      "topics": {
+        "/cloud_registered": { "visible": true, "pointSize": 2 },
+        "/path": { "visible": true },
+        "/Odometry": { "visible": true }
+      }
+    },
+    "RawMessages!car1odom": { "topicPath": "/Odometry" },
+    "RawMessages!car1imu": { "topicPath": "/imu" }
+  },
+  "globalVariables": {},
+  "userNodes": {}
+}

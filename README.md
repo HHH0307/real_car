@@ -188,6 +188,8 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 上位机可在仓库根目录执行 `./jetson-foxglove`（沿用 Wi-Fi 地址 `10.47.103.44`），或执行 `./jetson-foxglove 192.168.88.11` 连接 Car-link。可选 `./jetson-foxglove --tunnel 板卡IP` 转发到 `ws://127.0.0.1:18765`，再手动连接。隧道不会关闭板卡的局域网监听。
 
+在上位机的 Foxglove 中选择 **Layout → Import from file**，导入 [car_1 SLAM 布局](config/car1-foxglove.json)。左侧 3D 面板以 `camera_init` 为固定坐标系，显示配准点云、轨迹和里程计。右侧两个面板分别显示 `/Odometry` 和 `/imu` 原始消息。
+
 每个场景独立建图。用手机停稳后继续录制约 10 秒，先在录包终端按 Ctrl+C 等待落盘，再退出规划和 SLAM。保留整个 bag 目录、所有 db3 和 metadata.yaml。下一场景重新启动三项。若只需要 SLAM，跳过规划，录包中将没有骨架快照。
 
 采集入口不启动底盘串口、速度发布器或停车服务。旧的 car1 base、drive、watch、stop 和 --chassis 不再提供。底盘源码恢复厂商版本，仅保留供单独开发。此处的轨迹是人工遥控轨迹，规划路径仅供对照。独立手机控制是使用前提。

@@ -188,7 +188,18 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 上位机可在仓库根目录执行 `./jetson-foxglove`（沿用 Wi-Fi 地址 `10.47.103.44`），或执行 `./jetson-foxglove 192.168.88.11` 连接 Car-link。可选 `./jetson-foxglove --tunnel 板卡IP` 转发到 `ws://127.0.0.1:18765`，再手动连接。隧道不会关闭板卡的局域网监听。
 
-在上位机的 Foxglove 中选择 **Layout → Import from file**，导入 [car_1 SLAM 布局](config/car1-foxglove.json)。左侧 3D 面板以 `camera_init` 为固定坐标系，显示配准点云、轨迹和里程计。右侧两个面板分别显示 `/Odometry` 和 `/imu` 原始消息。
+在上位机的 Foxglove 中选择 **Layout → Import from file**，导入 [car_1 SLAM 与 Multi-TARE 布局](config/car1-foxglove.json)。左侧 3D 面板以 `camera_init` 为固定坐标系，显示配准点云、轨迹和里程计。右侧两个面板分别显示 `/Odometry` 和 `/imu` 原始消息。
+
+启动 `./start.sh car1 plan` 后，规划结果通过 `camera_init → robot_1/map` 静态变换叠加到同一视图。更新布局文件后需要在 Foxglove 中重新导入。
+
+| 规划结果 | 3D 显示 | 话题 |
+| --- | --- | --- |
+| 拓扑骨架 | 青色连边，默认隐藏原始关键帧图 | `/robot_1/preview/topology` |
+| 全局规划路径 | 紫色线 | `/robot_1/preview/global_path` |
+| Multi-TARE 局部规划路径 | 黄色线 | `/robot_1/preview/local_path` |
+| 探索目标点 | 橙红色球体，目标失效时清除 | `/robot_1/preview/waypoint_marker` |
+
+回放只录制了目标坐标的旧数据包时，可手动开启 `/robot_1/preview/way_point`。该话题仅在目标有效时发布，最后一条坐标可能已过期。
 
 每个场景独立建图。用手机停稳后继续录制约 10 秒，先在录包终端按 Ctrl+C 等待落盘，再退出规划和 SLAM。保留整个 bag 目录、所有 db3 和 metadata.yaml。下一场景重新启动三项。若只需要 SLAM，跳过规划，录包中将没有骨架快照。
 

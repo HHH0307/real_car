@@ -17,7 +17,31 @@
       "topics": {
         "/cloud_registered": { "visible": true, "pointSize": 2 },
         "/path": { "visible": true },
-        "/Odometry": { "visible": true }
+        "/Odometry": { "visible": true },
+        "/robot_1/preview/topology": {
+          "visible": true,
+          "namespaces": {
+            "skeleton_nodes": { "visible": true },
+            "skeleton_edges": { "visible": true },
+            "keypose_nodes": { "visible": false },
+            "keypose_edges": { "visible": false },
+            "blocked": { "visible": false },
+            "separated": { "visible": false },
+            "hidden": { "visible": false },
+            "covered": { "visible": false },
+            "exploring": { "visible": false }
+          }
+        },
+        "/robot_1/preview/global_path": {
+          "visible": true, "type": "line", "lineWidth": 0.08,
+          "gradient": ["#bc96ff", "#bc96ff"]
+        },
+        "/robot_1/preview/local_path": {
+          "visible": true, "type": "line", "lineWidth": 0.06,
+          "gradient": ["#ffd469", "#ffd469"]
+        },
+        "/robot_1/preview/waypoint_marker": { "visible": true },
+        "/robot_1/preview/way_point": { "visible": false }
       }
     },
     "RawMessages!car1odom": { "topicPath": "/Odometry" },

@@ -20,21 +20,13 @@
 
 `waypoint_valid` 为 Bool，`way_point` 只发布有效目标，`waypoint_marker` 供 RViz 显示并自动过期。不要用上一帧坐标填补空目标。局部规划器按消息时间扣除传输延时，之后用单调时钟检查有效期。回放重算只输入里程计和配准点云，避免旧航点及路径混入新输出。旧 launch 中可能包含路径跟踪器，请使用仓库根目录入口。预览未接入转向、速度或底盘控制。
 
-[参数](../config/preview.yaml) 以室内单车为基线。现场先核对车长、车宽、雷达和 IMU 安装位置、地面高度及障碍阈值。当前局部路径没有验证阿克曼最小转弯半径。停更时 RViz 可能保留上一帧，请检查时间戳和频率。
+[参数](../config/preview.yaml) 以室内单车为基线。现场先核对车长、车宽、雷达和 IMU 安装位置、地面高度及障碍阈值。car_1 使用车辆配置中的曲率限制和车身包络，拓扑边仍需单独验证可行驶性。停更时 RViz 可能保留上一帧，请检查时间戳和频率。
 
 移除了 Gazebo 车辆和雷达仿真、仿真展示与示例、旧启动脚本和未选用的 paths/old、paths/new。当前路径表位于 autoExpEnv_ws/src/local_planner/paths。历史版本可在 Git 提交 `e572a69` 查看。
 
-## 无硬件回归测试
+## 实车场景的离线骨架
 
-编译完成并停止预览后，在仓库根目录执行以下命令。测试使用本机 ROS 域 179 和 robot_2，约需半分钟，检查启动时没有占位目标、合成点云与里程计配对、地形和多点路径输出，以及没有 cmd_vel 话题。不要同时在该域运行其他节点。
-
-```bash
-source /opt/ros/humble/setup.bash
-/usr/bin/python3 tests/preview_smoke.py
-/usr/bin/python3 tests/waypoint_timeout.py
-```
-
-超时测试独占本机 ROS 域 178，使用 0.6 秒测试窗口，检查断流后清空路径、拒绝迟到消息和主动撤销。两个测试均不打开硬件。
+在仓库根目录执行 `./start.sh topology 录包目录 输出文件.html`，仅从 SQLite3 录包读取数据，不启动 ROS 节点。录包时保留 /robot_1/preview/topology、/robot_1/state_estimation 和 /robot_1/preview/collision_cloud。详见[采集步骤](../README.md#car_1-拓扑建图与规划)。
 
 ## 拓扑骨架的维护与观测
 
@@ -49,6 +41,6 @@ source /opt/ros/humble/setup.bash
 
 ### 视点诊断
 
-预览保留原来的碰撞阈值和连接策略。车辆号比较使用消息中的数字 ID，忽略自身网格更新，拒绝缺少字段、越界网格及非法状态。拓扑快照在同轮附带车辆视点、直接命中点、连通搜索种子、分级视点和航点判定结果。skeleton_edges 的 text 存放按索引去重的边对，格式为 `i,j;`，不依赖位置是否重叠。详见[近场排查](../README.md#近场碰撞与骨架排查)。
+预览保留原来的碰撞阈值和连接策略。车辆号比较使用消息中的数字 ID，忽略自身网格更新，拒绝缺少字段、越界网格及非法状态。拓扑快照在同轮附带车辆视点、直接命中点、连通搜索种子、分级视点和航点判定结果。skeleton_edges 的 text 存放按索引去重的边对，格式为 `i,j;`，不依赖位置是否重叠。
 
-- 同步诊断话题 `preview/graph_audit` 记录各图增删操作及原因，按节点映射比较图差异。使用方法见[实车部署说明](../README.md#动态实验前检查骨架)。
+- 同步诊断话题 `preview/graph_audit` 记录各图增删操作及原因，按节点映射比较图差异。

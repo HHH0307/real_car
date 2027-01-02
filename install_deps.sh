@@ -51,7 +51,7 @@ packages=(
   ros-humble-ros-base ros-humble-ament-cmake-auto ros-humble-rosidl-default-generators
   ros-humble-angles ros-humble-pcl-ros ros-humble-pcl-conversions
   ros-humble-tf2-geometry-msgs ros-humble-tf2-ros ros-humble-turtlesim
-  ros-humble-rviz2 ros-humble-launch-ros ros-humble-ros2launch
+  ros-humble-rviz2 ros-humble-launch-ros ros-humble-ros2launch ros-humble-foxglove-bridge
   ros-humble-rclcpp-components ros-humble-visualization-msgs
   ros-humble-message-filters ros-humble-rosidl-typesupport-cpp libgoogle-glog-dev
   ros-humble-ros2bag ros-humble-rosbag2-storage-default-plugins ros-humble-tf2-ros-py

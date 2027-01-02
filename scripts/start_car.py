@@ -142,8 +142,9 @@ def stop(children):
     print('仍有进程组未退出，请检查设备状态。', file=sys.stderr)
 
 
-def supervise(commands):
+def supervise(commands, bridge=None):
     children = []
+    bridge_proc = None
     stopping = False
 
     def request_stop(*_):
@@ -159,8 +160,16 @@ def supervise(commands):
             print(f'启动 {name}')
             children.append(subprocess.Popen([ROOT / cmd[0], *cmd[1:]], cwd=ROOT,
                                              start_new_session=True))
+        if bridge and not stopping:
+            print('启动 Foxglove Bridge，上位机连接 ws://<板卡IP>:8765（仅限可信网络）')
+            bridge_proc = subprocess.Popen(bridge, cwd=ROOT, start_new_session=True)
+            children.append(bridge_proc)
         print('按 Ctrl+C 停止本次启动的所有模块。')
         while not stopping:
+            # 桥接进程排在核心节点之后，退出不影响定位，统一由 stop 清理。
+            if bridge_proc is not None and bridge_proc.poll() is not None:
+                print('Foxglove Bridge 已退出，请检查端口 8765 和上方日志。SLAM 继续运行。', file=sys.stderr)
+                bridge_proc = None
             for (name, _), proc in zip(commands, children):
                 code = proc.poll()
                 if code is not None:
@@ -170,6 +179,20 @@ def supervise(commands):
         return 0
     finally:
         stop(children)
+
+
+def foxglove_command(check_only):
+    setup = 'source /opt/ros/humble/setup.bash'
+    if subprocess.run(['bash', '-ec', setup + '; ros2 pkg prefix foxglove_bridge'],
+                      stdout=subprocess.DEVNULL).returncode:
+        msg = '缺少 Foxglove Bridge，请执行 sudo apt install ros-humble-foxglove-bridge'
+        if check_only:
+            raise SystemExit(msg)
+        print(msg + '，本次仅运行 SLAM。', file=sys.stderr)
+        return None
+    print('  Foxglove Bridge  0.0.0.0:8765')
+    return ['bash', '-ec', setup + '; exec ros2 launch foxglove_bridge foxglove_bridge_launch.xml '
+            "address:=0.0.0.0 port:=8765 'capabilities:=[connectionGraph]'"]
 
 
 def write_lidar_params(cfg, output):
@@ -185,11 +208,14 @@ def main():
     parser = argparse.ArgumentParser(prog='./start.sh', description='启动 C16、N100 和 FAST-LIO2')
     parser.add_argument('--check', action='store_true', help='只检查文件和设备权限，不启动节点')
     parser.add_argument('--rviz', action='store_true', help='打开雷达或规划 RViz 窗口')
+    parser.add_argument('--foxglove', action='store_true', help='随 SLAM 开启 Foxglove 只读连接')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--plan', action='store_true', help='实车定位和规划预览，不启动底盘或路径跟踪')
     mode.add_argument('--plan-only', action='store_true', help='只接收已有 FAST-LIO2 数据进行规划预览')
     parser.add_argument('--vehicle', help='临时指定车辆，例如 2 或 car_2，不修改本机记录')
     args = parser.parse_args()
+    if args.foxglove and args.plan_only:
+        parser.error('独立规划无需启动 Foxglove Bridge')
     cfg = select(args.vehicle)
     describe(cfg)
     os.environ['ROS_DOMAIN_ID'] = str(cfg['vehicle']['ros_domain_id'])
@@ -200,6 +226,7 @@ def main():
             parser.error("当前规划器只支持 1 至 9 的车辆编号")
         print(f'仅规划预览 /{args.robot}/preview，禁止接入底盘控制。')
     commands = plan(args)
+    bridge = foxglove_command(args.check) if args.foxglove else None
     check(args, commands, cfg)
     if args.check:
         print('启动文件检查通过，未启动节点，未验证传感器数据。')
@@ -215,7 +242,7 @@ def main():
             params = Path(tmp) / 'c16.yaml'
             write_lidar_params(cfg, params)
             os.environ['REAL_CAR_LIDAR_PARAMS'] = str(params)
-            return supervise(commands)
+            return supervise(commands, bridge)
 
 
 if __name__ == '__main__':

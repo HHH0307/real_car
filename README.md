@@ -180,9 +180,13 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 手机 App 独立控制车辆。先退出旧的底盘和跟踪进程。三个终端分别进入 `~/real_car`，每条命令独立运行，固定本机 ROS 域 0。
 
-1. 终端 1 执行 `./start.sh car1 slam`，只启动 C16、N100 和 FAST-LIO2。车静止约 20 秒，确认有连续位姿和配准点云。
+1. 终端 1 执行 `./start.sh car1 slam`，启动 C16、N100、FAST-LIO2 和 Foxglove Bridge。车静止约 20 秒，确认有连续位姿和配准点云。
 2. 终端 2 执行 `./start.sh car1 record corridor_01`，先开始录包以捕获第一帧骨架。不同场地更换名称。目录位于 `~/car1_scenes/`，自动附加时间。
-3. 终端 3 执行 `./start.sh car1 plan`，只启动桥接、扫描转换、地形分析、Multi-TARE 与局部规划。板卡桌面可追加 `--rviz`。等待初始化后再用手机行驶。
+3. 终端 3 执行 `./start.sh car1 plan`，不重复启动 Foxglove Bridge，只启动规划数据桥接、扫描转换、地形分析、Multi-TARE 与局部规划。板卡桌面可追加 `--rviz`。等待初始化后再用手机行驶。
+
+首次使用在板卡安装 `sudo apt install ros-humble-foxglove-bridge`，用 `./start.sh car1 slam --check` 检查。上位机选择 Foxglove WebSocket，输入 `ws://192.168.88.11:8765`（Car-link）或将地址换成板卡当前 Wi-Fi IP。3D 固定坐标系选 `camera_init`，显示 `/cloud_registered` 和 `/Odometry`。无需 SSH 隧道。桥接监听全部 IPv4 网卡，仅开放话题订阅和连接图，无认证、无加密，仅在可信网络使用。桥接缺失或异常退出时 SLAM 继续运行，退出 SLAM 会一并关闭桥接。无需网络可视化时用 `ROS_LOCALHOST_ONLY=1 ./start.sh --vehicle car_1`。
+
+上位机可在仓库根目录执行 `./jetson-foxglove`（沿用 Wi-Fi 地址 `10.47.103.44`），或执行 `./jetson-foxglove 192.168.88.11` 连接 Car-link。可选 `./jetson-foxglove --tunnel 板卡IP` 转发到 `ws://127.0.0.1:18765`，再手动连接。隧道不会关闭板卡的局域网监听。
 
 每个场景独立建图。用手机停稳后继续录制约 10 秒，先在录包终端按 Ctrl+C 等待落盘，再退出规划和 SLAM。保留整个 bag 目录、所有 db3 和 metadata.yaml。下一场景重新启动三项。若只需要 SLAM，跳过规划，录包中将没有骨架快照。
 

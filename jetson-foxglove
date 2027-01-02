@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 在上位机运行。桥接由 Jetson 的 ./start.sh car1 slam 管理。
+set -eo pipefail
+usage() { echo '用法：./jetson-foxglove [--tunnel] [板卡IP或主机名]（默认 10.47.103.44）'; }
+tunnel=0
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --tunnel) tunnel=1; shift ;;
+esac
+host=${1-10.47.103.44}
+[[ $# -le 1 && $host =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { usage >&2; exit 2; }
+url="ws://$host:8765"
+if (( tunnel )); then
+  url=ws://127.0.0.1:18765
+  echo "SSH 登录后，在 Foxglove WebSocket 中打开 $url。保持终端运行，Ctrl+C 关闭隧道。"
+  exec ssh -N -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=15 \
+    -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:127.0.0.1:8765 "nvidia@$host"
+fi
+echo "Foxglove WebSocket  $url"
+uri="foxglove://open?ds=foxglove-websocket&ds.url=$url/"
+if [[ -x /opt/Foxglove/foxglove-studio ]]; then
+  exec /opt/Foxglove/foxglove-studio "$uri"
+fi
+exec xdg-open "$uri"

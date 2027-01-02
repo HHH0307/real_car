@@ -14,7 +14,11 @@ case "${1:-}" in
         mode=$1
         shift
         args=(--vehicle car_1)
-        if [[ $mode == plan ]]; then args+=(--plan-only); fi
+        if [[ $mode == plan ]]; then
+          args+=(--plan-only)
+        else
+          args+=(--foxglove)
+        fi
         for option in "$@"; do
           case "$option" in
             --rviz|--check) args+=("$option") ;;

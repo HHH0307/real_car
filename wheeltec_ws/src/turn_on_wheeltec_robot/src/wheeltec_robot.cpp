@@ -96,37 +96,7 @@ Function: The speed topic subscription Callback function, according to the subsc
 ***************************************/
 void turn_on_robot::Cmd_Vel_Callback(const geometry_msgs::msg::Twist::SharedPtr ori_twist)
 {
-  const auto now = Clock::now();
-  last_input_ = now;
-  if (!armed_) return;
-  const auto &v = ori_twist->linear;
-  const auto &w = ori_twist->angular;
-  if (!fresh() || now >= deadline_ || count_publishers("/car_1/cmd_vel") != 1 ||
-      !std::isfinite(v.x) || !std::isfinite(w.z) || v.y || v.z || w.x || w.y ||
-      v.x < 0 || v.x > 0.08 || std::abs(w.z) > 0.5 * v.x ||
-      !send_velocity(*ori_twist)) {
-    halt();
-    return;
-  }
-  deadline_ = now + std::chrono::milliseconds(300);
-}
-
-bool turn_on_robot::fresh() const
-{
-  return feedback_ != Clock::time_point{} &&
-         Clock::now() - feedback_ < std::chrono::milliseconds(350);
-}
-
-bool turn_on_robot::halt()
-{
-  armed_ = false;
-  return send_velocity(geometry_msgs::msg::Twist{});
-}
-
-bool turn_on_robot::send_velocity(const geometry_msgs::msg::Twist &cmd)
-{
-  const auto *ori_twist = &cmd;
-  short transition;
+  short  transition;  //intermediate variable //中间变量
 
   Send_Data.tx[0]=FRAME_HEADER; //frame head 0x7B //帧头0X7B
   Send_Data.tx[1] = AutoRecharge; //set aside //预留位
@@ -157,12 +127,11 @@ bool turn_on_robot::send_velocity(const geometry_msgs::msg::Twist &cmd)
   Send_Data.tx[10]=FRAME_TAIL; //frame tail 0x7D //帧尾0X7D
   try
   {
-    return Stm32_Serial.write(Send_Data.tx, sizeof(Send_Data.tx)) == sizeof(Send_Data.tx);
+    Stm32_Serial.write(Send_Data.tx,sizeof (Send_Data.tx)); //Sends data to the downloader via serial port //通过串口向下位机发送数据
   }
-  catch (const std::exception &e)
+  catch (serial::IOException& e)
   {
-    RCLCPP_ERROR(get_logger(), "Serial write failed: %s", e.what());
-    return false;
+    RCLCPP_ERROR(this->get_logger(),("Unable to send data through serial port")); //If sending data fails, an error message is printed //如果发送数据失败，打印错误信息
   }
 }
 
@@ -508,7 +477,7 @@ bool turn_on_robot::Get_Sensor_Data()
   uint8_t check=0,check2=0,check3=0, error=1,error2=1,error3=1,Receive_Data_Pr[1]; //Temporary variable to save the data of the lower machine //临时变量，保存下位机数据
   static int count,count2,count3; //Static variable for counting //静态变量，用于计数
   static uint8_t Last_Receive;
-  if (Stm32_Serial.read(Receive_Data_Pr, 1) != 1) return false; //Read the data sent by the lower computer through the serial port //通过串口读取下位机发送过来的数据
+  Stm32_Serial.read(Receive_Data_Pr,sizeof(Receive_Data_Pr)); //Read the data sent by the lower computer through the serial port //通过串口读取下位机发送过来的数据
 
   Receive_Data.rx[count] = Receive_Data_Pr[0]; //Fill the array with serial data //串口数据填入数组
   Receive_AutoCharge_Data.rx[count3] = Receive_Data_Pr[0];
@@ -658,21 +627,11 @@ Function: Loop access to the lower computer data and issue topics
 ***************************************/
 void turn_on_robot::Control()
 {
-  if (!Stm32_Serial.isOpen() || !halt()) throw std::runtime_error("Chassis startup failed");
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(get_node_base_interface());
   _Last_Time = this->now();
-  auto next_zero = Clock::now();
   while(rclcpp::ok())
   {
       try
       {
-          const auto tick = Clock::now();
-          if ((armed_ && (!fresh() || tick >= deadline_ || count_publishers("/car_1/cmd_vel") > 1))
-              || (!armed_ && tick >= next_zero)) {
-            if (!halt()) throw std::runtime_error("Zero command failed");
-            next_zero = tick + std::chrono::milliseconds(50);
-          }
           _Now = this->now();
             Sampling_Time = (_Now - _Last_Time).seconds();  //Retrieves time interval, which is used to integrate velocity to obtain displacement (mileage) 
                                                       //获取时间间隔，用于积分速度获得位移(里程)
@@ -681,7 +640,6 @@ void turn_on_robot::Control()
           {
             
             
-            feedback_ = Clock::now();
             //Odometer error correction //里程计误差修正
             Robot_Vel.X = Robot_Vel.X*odom_x_scale;
             Robot_Vel.Y = Robot_Vel.Y*odom_y_scale;
@@ -722,7 +680,7 @@ void turn_on_robot::Control()
               Publish_distance();  //发布超声波数据
               distance_flag = false;
           }
-          executor.spin_some();   //The loop waits for the callback function //循环等待回调函数
+          rclcpp::spin_some(this->get_node_base_interface());   //The loop waits for the callback function //循环等待回调函数
       }
       catch (const rclcpp::exceptions::RCLError & e )
       {
@@ -819,26 +777,21 @@ turn_on_robot::turn_on_robot():rclcpp::Node ("wheeltec_robot")
   range_f_publisher_ = create_publisher<sensor_msgs::msg::Range>("ultrasonic_data_F", 10);
 
   //回充订阅者
-  // Single direct command channel. No auxiliary serial command callbacks.
+  Recharge_Flag_Sub = create_subscription<std_msgs::msg::Int8>(
+      "robot_recharge_flag", 10, std::bind(&turn_on_robot::Recharge_Flag_Callback, this,std::placeholders::_1));
+  //回充服务提供
+  //SetCharge_Service=this->create_service<turtlesim::srv::Spawn>("/set_charge",std::bind(&turn_on_robot::Set_Charge_Callback,this,std::placeholders::_1 ,std::placeholders::_2));
+  arm_cmd_Sub = create_subscription<std_msgs::msg::Float32MultiArray>(
+        "arm_cmd", 10, std::bind(&turn_on_robot::arm_cmd_Callback, this,std::placeholders::_1));
+  SetRgb_Sub = create_subscription<std_msgs::msg::UInt8MultiArray>(
+      "set_rgb_color", 5, std::bind(&turn_on_robot::Set_LightRgb_Callback, this,std::placeholders::_1));
+
+
   Cmd_Vel_Sub = create_subscription<geometry_msgs::msg::Twist>(
-      "/car_1/cmd_vel", 1, std::bind(&turn_on_robot::Cmd_Vel_Callback, this, std::placeholders::_1));
-  arm_service_ = create_service<Trigger>("/chassis/arm",
-      [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr res) {
-        const auto now = Clock::now();
-        if (armed_ || !fresh() || count_publishers("/car_1/cmd_vel") ||
-            now - last_input_ < std::chrono::milliseconds(500) || !halt()) {
-          res->message = "Arm refused: check feedback, serial, publishers and lock";
-          return;
-        }
-        deadline_ = now + std::chrono::seconds(15);
-        armed_ = res->success = true;
-        res->message = "Armed";
-      });
-  stop_service_ = create_service<Trigger>("/chassis/stop",
-      [this](Trigger::Request::SharedPtr, Trigger::Response::SharedPtr res) {
-        res->success = halt();
-        res->message = res->success ? "Zero sent; verify wheels stopped" : "Serial failure; emergency stop!";
-      });
+      "/cmd_vel", 2, std::bind(&turn_on_robot::Cmd_Vel_Callback, this, std::placeholders::_1));
+
+  //底盘安全防护关闭话题订阅
+  Security_Sub = create_subscription<std_msgs::msg::Int8>("chassis_security",2, std::bind(&turn_on_robot::Security_Callback, this,std::placeholders::_1));
 
   RCLCPP_INFO(this->get_logger(),"wheeltec_robot Data ready"); //Prompt message //提示信息
 
@@ -847,7 +800,7 @@ turn_on_robot::turn_on_robot():rclcpp::Node ("wheeltec_robot")
     //Attempts to initialize and open the serial port //尝试初始化与开启串口
     Stm32_Serial.setPort(usart_port_name); //Select the serial port number to enable //选择要开启的串口号
     Stm32_Serial.setBaudrate(serial_baud_rate); //Set the baud rate //设置波特率
-    serial::Timeout _time = serial::Timeout::simpleTimeout(20); //Timeout //超时等待
+    serial::Timeout _time = serial::Timeout::simpleTimeout(2000); //Timeout //超时等待
     Stm32_Serial.setTimeout(_time);
     Stm32_Serial.open(); //Open the serial port //开启串口
     Stm32_Serial.flushInput();

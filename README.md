@@ -10,7 +10,7 @@ NVIDIA Jetson 实车端 ROS 2 工作空间快照。目标环境为 Ubuntu 22.04�
 | [IMU_ws](IMU_ws) | IMU 驱动与串口依赖 |
 | [fastlio_deps](fastlio_deps) | Livox SDK2 和 ROS 2 消息依赖 |
 | [fast_lio2_ws](fast_lio2_ws) | 点云时间转换、FAST-LIO2、标定配置 |
-| [wheeltec_ws](wheeltec_ws) | 底盘驱动、消息和直接控制接口 |
+| [wheeltec_ws](wheeltec_ws) | 厂商底盘驱动及消息，手机采集不加载 |
 | [Multi_TARE](Multi_TARE) | FAST-LIO2 桥接、地形分析和探索规划 |
 
 ## 每辆车的配置
@@ -176,34 +176,18 @@ JOBS=2 ./build.sh      # 内存充足时增加并行度，默认 1
 
 按 **Ctrl+C** 停止本次启动的模块。任一受管启动进程提前退出时，脚本会停止其余模块。此检查不监测运行中断流。默认不启动底盘、规划器或仿真。
 
-## car_1 拓扑建图与规划
+## car_1 手机遥控采集
 
-需要拓扑图时可完全不启动底盘。在有桌面的板卡先执行 `export ROS_LOCALHOST_ONLY=1`，再执行 `./start.sh --vehicle car_1 --plan --rviz`，固定坐标系为 `robot_1/map`。在 RViz 加载 MarkerArray 话题 `/robot_1/preview/topology`，显示 skeleton_nodes、skeleton_edges、anchor 和 connected。静止时只代表局部观测。使用独立遥控或人工推行采集数据时，先确认底盘驱动已退出且车辆可安全移动。
+手机 App 独立控制车辆。先退出旧的底盘和跟踪进程。三个终端分别进入 `~/real_car`，每条命令独立运行，固定本机 ROS 域 0。
 
-另一终端记录骨架、碰撞点云、定位和航点。需要多次采集时使用不同目录。按 Ctrl+C 收尾。
+1. 终端 1 执行 `./start.sh car1 slam`，只启动 C16、N100 和 FAST-LIO2。车静止约 20 秒，确认有连续位姿和配准点云。
+2. 终端 2 执行 `./start.sh car1 record corridor_01`，先开始录包以捕获第一帧骨架。不同场地更换名称。目录位于 `~/car1_scenes/`，自动附加时间。
+3. 终端 3 执行 `./start.sh car1 plan`，只启动桥接、扫描转换、地形分析、Multi-TARE 与局部规划。板卡桌面可追加 `--rviz`。等待初始化后再用手机行驶。
 
-```bash
-source /opt/ros/humble/setup.bash
-export ROS_DOMAIN_ID=0 ROS_LOCALHOST_ONLY=1
-ros2 bag record -s sqlite3 -o "$HOME/scene_$(date +%Y%m%d_%H%M%S)" \
- /robot_1/preview/topology /robot_1/preview/graph_audit /robot_1/preview/collision_cloud \
- /robot_1/state_estimation /robot_1/terrain_map /robot_1/preview/path /robot_1/preview/waypoint_valid /tf /tf_static
-```
+每个场景独立建图。用手机停稳后继续录制约 10 秒，先在录包终端按 Ctrl+C 等待落盘，再退出规划和 SLAM。保留整个 bag 目录、所有 db3 和 metadata.yaml。下一场景重新启动三项。若只需要 SLAM，跳过规划，录包中将没有骨架快照。
 
-## car_1 底盘接口变更
-
-切换 develop 后必须先停止旧程序并执行 `JOBS=1 ./build.sh wheeltec`。旧驱动不能混用。先架空车轮、备好硬件急停，逐项验证启动零速、独立停车、指令断流和反馈丢失。完成实车验收前仅做静态与架空验证。
-
-各终端在仓库根目录分别运行。
-
-- `./start.sh car1 base` 启动定位和默认锁定的底盘驱动。
-- `./start.sh car1 plan` 启动规划。
-- `./start.sh car1 stop` 直接调用驱动停车服务，需确认车轮静止。
-- `./start.sh car1 watch 0.12 15` 仅观察。路径与位姿时间差上限 160 ms，地形与位姿上限 200 ms，地形时效 300 ms。反复撤销就绪时不要行驶。
-- `./start.sh car1 drive 0.12 5` 需交互确认，操作员回车停车。跟踪器直接向 `/car_1/cmd_vel` 发布，允许被动录包。禁止并行控制。驱动限制前进速度 0.08 m/s、曲率 0.50 m⁻¹，指令超时 300 ms、反馈超时 350 ms 时锁定。进程或串口完全失效时不能依赖软件停车。
-
-main 保留原基线，develop 用于实车开发。旧诊断、回放和测试脚本可从历史提交 98c2bc7 获取。
+采集入口不启动底盘串口、速度发布器或停车服务。旧的 car1 base、drive、watch、stop 和 --chassis 不再提供。底盘源码恢复厂商版本，仅保留供单独开发。此处的轨迹是人工遥控轨迹，规划路径仅供对照。独立手机控制是使用前提。
 
 ## 离线生成拓扑图
 
-将 SQLite3 录包目录复制到装有 ROS 2 Humble 的电脑，在仓库根目录执行 `./start.sh topology ~/scene_实际时间 ~/scene.html`。用浏览器打开生成的文件即可拖动回放。使用单次连续建图的录包，不能混合重置坐标系前后的场次。导出器读取 car_1 的原始骨架边索引，兼容分片 db3，背景使用整段碰撞点云投影。
+将 SQLite3 录包目录复制到装有 ROS 2 Humble 的电脑，在仓库根目录执行 `./start.sh topology ~/car1_scenes/corridor_01_实际时间 ~/scene.html`。用浏览器打开生成的文件即可拖动回放。使用单次连续建图的录包，不能混合重置坐标系前后的场次。导出器读取 car_1 的原始骨架边索引，兼容分片 db3，背景使用整段碰撞点云投影。

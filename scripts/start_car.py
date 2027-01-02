@@ -26,8 +26,6 @@ def plan(args):
     if not args.rviz or args.plan:
         lidar.append('--headless')
     commands = [('C16', lidar), ('N100', ['IMU_ws/start_imu.sh'])]
-    if args.chassis:
-        commands.append(('底盘（锁定）', ['wheeltec_ws/start_chassis.sh']))
     commands.append(('FAST-LIO2', ['fast_lio2_ws/fastlio-25cm']))
     if args.plan_only:
         commands = []
@@ -67,10 +65,6 @@ def check(args, commands, cfg):
         programs.extend(preview.executable(*pair) for pair in preview.NODES)
         if args.rviz:
             files.append('config/preview.rviz')
-    if args.chassis:
-        programs.append('wheeltec_ws/install/turn_on_wheeltec_robot/lib/'
-                        'turn_on_wheeltec_robot/wheeltec_direct_node')
-        ports.append('/dev/wheeltec_controller')
     for name, cmd in commands:
         print(f"  {name}  {' '.join(cmd)}")
         programs.append(cmd[0])
@@ -98,7 +92,7 @@ def check(args, commands, cfg):
         except (OSError, ValueError) as exc:
             raise SystemExit(str(exc)) from exc
     for port in ports:
-        role = 'imu' if port == '/dev/fdilink_ahrs' else 'chassis'
+        role = 'imu'
         if role not in identities:
             message = f'{role} 尚未配置，请运行 ./setup_hardware.py --auto-detect --vehicle ' + cfg['vehicle']['name']
             if not args.check:
@@ -127,7 +121,6 @@ def check(args, commands, cfg):
 
 
 def stop(children):
-    # 先给所有进程平稳退出的机会，底盘驱动需要时间发零速并等待串口。
     for sig, timeout in [(signal.SIGINT, 10), (signal.SIGTERM, 3), (signal.SIGKILL, 1)]:
         for proc in reversed(children):
             try:
@@ -195,14 +188,9 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--plan', action='store_true', help='实车定位和规划预览，不启动底盘或路径跟踪')
     mode.add_argument('--plan-only', action='store_true', help='只接收已有 FAST-LIO2 数据进行规划预览')
-    mode.add_argument('--chassis', action='store_true', help='附加架空调试底盘驱动，保持锁定')
     parser.add_argument('--vehicle', help='临时指定车辆，例如 2 或 car_2，不修改本机记录')
     args = parser.parse_args()
     cfg = select(args.vehicle)
-    if args.chassis:
-        os.environ["ROS_LOCALHOST_ONLY"] = "1"
-    if args.chassis and cfg['vehicle']['robot_id'] != 1:
-        parser.error('当前直接控制链路仅验证 car_1 配置')
     describe(cfg)
     os.environ['ROS_DOMAIN_ID'] = str(cfg['vehicle']['ros_domain_id'])
     os.environ['REAL_CAR_FASTLIO_CONFIG'] = cfg['fastlio']['config']

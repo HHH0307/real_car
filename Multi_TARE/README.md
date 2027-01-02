@@ -1,6 +1,6 @@
 # Multi_TARE 实车规划预览
 
-从 [real_car 根目录](../README.md) 执行 `./build.sh tare` 编译感知和规划。使用 `./start.sh --plan --rviz` 同时启动定位和预览，定位已运行时用 `./start.sh --plan-only --rviz`。请勿同时运行旧导航或跟踪脚本。
+从 [real_car 根目录](../README.md) 执行 `./build.sh tare` 编译感知和规划。先单独执行 `./start.sh car1 slam`，定位稳定后在另一终端执行 `./start.sh car1 plan --rviz`。请勿同时运行旧导航或跟踪脚本。
 
 ## 数据接口
 
@@ -26,7 +26,7 @@
 
 ## 实车场景的离线骨架
 
-在仓库根目录执行 `./start.sh topology 录包目录 输出文件.html`，仅从 SQLite3 录包读取数据，不启动 ROS 节点。录包时保留 /robot_1/preview/topology、/robot_1/state_estimation 和 /robot_1/preview/collision_cloud。详见[采集步骤](../README.md#car_1-拓扑建图与规划)。
+在仓库根目录执行 `./start.sh topology 录包目录 输出文件.html`，仅从 SQLite3 录包读取数据，不启动 ROS 节点。录包时保留 /robot_1/preview/topology、/robot_1/state_estimation 和 /robot_1/preview/collision_cloud。详见[采集步骤](../README.md#car_1-手机遥控采集)。
 
 ## 拓扑骨架的维护与观测
 

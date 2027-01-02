@@ -58,7 +58,6 @@ include_directories(
 
 
 add_executable(wheeltec_robot_node src/wheeltec_robot.cpp src/Quaternion_Solution.cpp)
-set_target_properties(wheeltec_robot_node PROPERTIES OUTPUT_NAME wheeltec_direct_node)
 ament_target_dependencies(wheeltec_robot_node tf2_ros tf2 tf2_geometry_msgs rclcpp std_msgs nav_msgs std_srvs sensor_msgs serial wheeltec_robot_msg turtlesim)
 
 add_executable(ImuProcessor src/ImuProcessor.cpp src/Quaternion_Solution.cpp)

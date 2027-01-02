@@ -4,8 +4,6 @@
 
 #include <iostream>
 #include <string.h>
-#include <chrono>
-#include <std_srvs/srv/trigger.hpp>
 #include <string> 
 #include <iostream>
 #include <math.h> 
@@ -203,14 +201,6 @@ class turn_on_robot : public rclcpp::Node
 		void Control();   //Loop control code //循环控制代码
 		serial::Serial Stm32_Serial; //Declare a serial object //声明串口对象 
 	private:
-        using Clock = std::chrono::steady_clock;
-        using Trigger = std_srvs::srv::Trigger;
-        rclcpp::Service<Trigger>::SharedPtr arm_service_, stop_service_;
-        Clock::time_point feedback_{}, deadline_{}, last_input_{};
-        bool armed_ = false;
-        bool send_velocity(const geometry_msgs::msg::Twist &cmd);
-        bool halt();
-        bool fresh() const;
 		//ros::NodeHandle n;           //Create a ROS node handle //创建ROS节点句柄
 		rclcpp::Time _Now, _Last_Time;  //Time dependent, used for integration to find displacement (mileage) //时间相关，用于积分求位移(里程)
 		float Sampling_Time;         //Sampling time, used for integration to find displacement (mileage) //采样时间，用于积分求位移(里程)

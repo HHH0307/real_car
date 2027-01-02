@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -142,9 +143,14 @@ def stop(children):
     print('仍有进程组未退出，请检查设备状态。', file=sys.stderr)
 
 
+FOXGLOVE_PORT = 8765
+
+
 def supervise(commands, bridge=None):
     children = []
     bridge_proc = None
+    retry_at = 0.0
+    waiting_for_port = False
     stopping = False
 
     def request_stop(*_):
@@ -160,16 +166,34 @@ def supervise(commands, bridge=None):
             print(f'启动 {name}')
             children.append(subprocess.Popen([ROOT / cmd[0], *cmd[1:]], cwd=ROOT,
                                              start_new_session=True))
-        if bridge and not stopping:
-            print('启动 Foxglove Bridge，上位机连接 ws://<板卡IP>:8765（仅限可信网络）')
-            bridge_proc = subprocess.Popen(bridge, cwd=ROOT, start_new_session=True)
-            children.append(bridge_proc)
         print('按 Ctrl+C 停止本次启动的所有模块。')
         while not stopping:
-            # 桥接进程排在核心节点之后，退出不影响定位，统一由 stop 清理。
+            now = time.monotonic()
             if bridge_proc is not None and bridge_proc.poll() is not None:
-                print('Foxglove Bridge 已退出，请检查端口 8765 和上方日志。SLAM 继续运行。', file=sys.stderr)
+                print(f'Foxglove Bridge 已退出（状态 {bridge_proc.returncode}），'
+                      '5 秒后重试，SLAM 继续运行。', file=sys.stderr)
                 bridge_proc = None
+                retry_at = now + 5
+            if bridge and bridge_proc is None and now >= retry_at:
+                # 旧 SSH 脚本可能只监听 127.0.0.1，同样会阻止绑定全部网卡。
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_socket:
+                        probe_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                        probe_socket.bind(('0.0.0.0', FOXGLOVE_PORT))
+                except OSError as exc:
+                    if not waiting_for_port:
+                        print(f'Foxglove 无法绑定 {FOXGLOVE_PORT}（{exc}）。请检查旧桥接或手动启动的进程。'
+                              'SLAM 继续运行，每 2 秒自动重试。', file=sys.stderr)
+                    waiting_for_port = True
+                    retry_at = now + 2
+                else:
+                    waiting_for_port = False
+                    print(f'启动 Foxglove Bridge，上位机连接 ws://<板卡IP>:{FOXGLOVE_PORT}（仅限可信网络）')
+                    try:
+                        bridge_proc = subprocess.Popen(bridge, cwd=ROOT, start_new_session=True)
+                    except OSError as exc:
+                        print(f'Foxglove 启动失败（{exc}），5 秒后重试。', file=sys.stderr)
+                        retry_at = now + 5
             for (name, _), proc in zip(commands, children):
                 code = proc.poll()
                 if code is not None:
@@ -178,7 +202,7 @@ def supervise(commands, bridge=None):
             time.sleep(0.2)
         return 0
     finally:
-        stop(children)
+        stop(children + ([bridge_proc] if bridge_proc is not None else []))
 
 
 def foxglove_command(check_only):
@@ -190,9 +214,9 @@ def foxglove_command(check_only):
             raise SystemExit(msg)
         print(msg + '，本次仅运行 SLAM。', file=sys.stderr)
         return None
-    print('  Foxglove Bridge  0.0.0.0:8765')
+    print(f'  Foxglove Bridge  0.0.0.0:{FOXGLOVE_PORT}')
     return ['bash', '-ec', setup + '; exec ros2 launch foxglove_bridge foxglove_bridge_launch.xml '
-            "address:=0.0.0.0 port:=8765 'capabilities:=[connectionGraph]'"]
+            f"address:=0.0.0.0 port:={FOXGLOVE_PORT} 'capabilities:=[connectionGraph]'"]
 
 
 def write_lidar_params(cfg, output):
